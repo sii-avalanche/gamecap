@@ -34,17 +34,33 @@ Gamecap for OBS Studio
   <OBS>\obs-plugins\64bit and the contents of data into
   <OBS>\data\obs-plugins\gamecap.
 
-配置 / Settings
-  OBS 菜单：工具 > Gamecap 设置…。把"服务器地址"填成服务器的地址。
-  留空则只在本机保存，不上传也不删除。
-  In OBS: Tools > Gamecap Settings... Fill in the server address.
-  Leave it empty to keep everything local.
-
 使用 / Use
-  场景里放一个"游戏捕获"源，正常开始和停止录制即可。
-  只有游戏窗口在前台时才记录键盘和鼠标。
-  Add a Game Capture source and record as usual. Keyboard and mouse are only
-  recorded while the game window is in the foreground.
+  1. 先打开游戏，再打开 OBS 菜单：工具 > Gamecap 设置…。
+     Start the game, then open Tools > Gamecap Settings... in OBS.
+  2. 在"游戏窗口"里选中这个游戏；把"服务器地址"填成服务器的地址
+     （留空则只在本机保存，不上传也不删除）。点确定。
+     Pick the game under "Game window" and fill in the server address
+     (leave it empty to keep everything on this computer). Confirm.
+  3. 正常开始和停止录制。
+     Record as usual.
+
+  点确定时，插件会把当前场景的"游戏捕获"源指向所选游戏（没有就新建），
+  加入只录该游戏声音的音频源，并把桌面音频和麦克风静音。
+  录像编码器会被设成硬件 HEVC（可在设置里改回不干预）。
+  On confirm, the plugin points the scene's Game Capture source at the game
+  (creating one if needed), adds an audio source for that game only, and
+  mutes desktop audio and the microphone. The recording encoder is set to
+  hardware HEVC (this can be turned off in the settings).
+
+  只有游戏窗口在前台时才记录键盘和鼠标。游戏内聊天和登录框里输入的
+  内容也会被记录。
+  Keyboard and mouse are recorded only while the game window is in the
+  foreground. Text typed into in-game chat or login boxes is recorded too.
+
+  录下的视频和日志在"会话目录"里（默认是 OBS 录像路径下的 gamecap
+  文件夹），不在 OBS 原来的录像路径里。
+  Videos and logs go to the session folder (by default a "gamecap" folder
+  inside OBS's recording path), not to OBS's usual recording path.
 
 卸载 / Uninstall
   关闭 OBS，删除 C:\ProgramData\obs-studio\plugins\gamecap。
