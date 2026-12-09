@@ -1,0 +1,19 @@
+# build outputs
+build/
+dist/
+.deps/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.exe
+*.dll
+*.lib
+# python
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/
+# editors
+.vscode/
+.idea/

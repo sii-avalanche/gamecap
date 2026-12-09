@@ -1,0 +1,43 @@
+// Plugin settings, stored as config.json in the OBS plugin config directory.
+// The uploader reads the same file.
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace gamecap {
+
+struct Config {
+	bool enabled = true;
+	int segment_seconds = 60;
+	int retention_minutes = 10;
+	std::string server_url;               // empty: keep everything local
+	std::string data_dir;                 // sessions (videos and logs) live in <data_dir>/sessions
+	std::vector<std::string> target_exes; // extra game executables, lower case (";"-separated in the file)
+	int disk_quota_gb = 50;
+	// When a game is chosen in the settings window: also capture only that
+	// game's audio and mute the global desktop / microphone devices.
+	bool game_audio_only = true;
+	// "hevc": keep OBS's recording encoder on HEVC. "keep": leave it alone.
+	std::string video_codec = "hevc";
+	std::string client_id;
+
+	std::string config_path; // where this was loaded from
+	std::string sessions_dir() const;
+};
+
+// Loads config.json, creating it (and any missing keys) with defaults.
+Config load_config();
+
+// Writes the user-editable settings back to config.json. Keys the plugin
+// manages itself (client_id) are preserved.
+void save_config(const Config &cfg);
+
+std::string config_dir();
+
+// Where sessions go when the user has not chosen a folder: a "gamecap"
+// folder inside OBS's recording path, or the config directory when OBS has
+// no frontend (tests).
+std::string default_data_dir();
+
+} // namespace gamecap

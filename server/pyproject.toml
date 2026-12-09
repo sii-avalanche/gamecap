@@ -1,0 +1,29 @@
+[project]
+name = "gamecap"
+version = "0.1.0"
+description = "Storage server and data tools for gamecap recordings"
+requires-python = ">=3.10"
+dependencies = [
+    "av>=12",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+]
+
+[project.scripts]
+gamecap-server = "gamecap.server.cli:main"
+gamecap-verify = "gamecap.verify:main"
+gamecap-aggregate = "gamecap.aggregate:main"
+gamecap-export-lumine = "gamecap.export_lumine:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gamecap"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

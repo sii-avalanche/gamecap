@@ -1,0 +1,51 @@
+Gamecap for OBS Studio
+======================
+
+要求 / Requirements
+  Windows 10/11 64 位，OBS Studio 31 或更新。
+  Windows 10/11 64-bit, OBS Studio 31 or newer.
+
+安装 / Install
+  1. 关闭 OBS。
+     Close OBS.
+  2. 把本压缩包里的 gamecap 文件夹整个复制到：
+     Copy the "gamecap" folder from this archive into:
+
+         C:\ProgramData\obs-studio\plugins\
+
+     （在资源管理器地址栏粘贴 %ProgramData%\obs-studio\plugins 即可打开；
+       文件夹不存在就新建。）
+     (Paste %ProgramData%\obs-studio\plugins into the Explorer address bar;
+      create the folder if it does not exist.)
+
+     复制后应当有 / You should end up with:
+         C:\ProgramData\obs-studio\plugins\gamecap\bin\64bit\gamecap.dll
+         C:\ProgramData\obs-studio\plugins\gamecap\bin\64bit\gamecap-uploader.exe
+         C:\ProgramData\obs-studio\plugins\gamecap\data\locale\...
+
+  3. 启动 OBS。"工具"菜单里出现两项 Gamecap 就说明装好了。
+     Start OBS. Two "Gamecap" entries in the Tools menu mean it is installed.
+
+  这个位置与 OBS 装在哪里无关。便携模式的 OBS 不读取它，那种情况请把
+  bin\64bit 里的文件放进 <OBS>\obs-plugins\64bit，把 data 里的内容放进
+  <OBS>\data\obs-plugins\gamecap。
+  This location does not depend on where OBS is installed. A portable-mode
+  OBS does not read it; in that case put the files from bin\64bit into
+  <OBS>\obs-plugins\64bit and the contents of data into
+  <OBS>\data\obs-plugins\gamecap.
+
+配置 / Settings
+  OBS 菜单：工具 > Gamecap 设置…。把"服务器地址"填成服务器的地址。
+  留空则只在本机保存，不上传也不删除。
+  In OBS: Tools > Gamecap Settings... Fill in the server address.
+  Leave it empty to keep everything local.
+
+使用 / Use
+  场景里放一个"游戏捕获"源，正常开始和停止录制即可。
+  只有游戏窗口在前台时才记录键盘和鼠标。
+  Add a Game Capture source and record as usual. Keyboard and mouse are only
+  recorded while the game window is in the foreground.
+
+卸载 / Uninstall
+  关闭 OBS，删除 C:\ProgramData\obs-studio\plugins\gamecap。
+  Close OBS and delete C:\ProgramData\obs-studio\plugins\gamecap.
