@@ -57,13 +57,13 @@ $inc = Join-Path $sdk 'include'
 $lib = Join-Path $sdk 'lib'
 New-Item -ItemType Directory -Path $inc, $lib | Out-Null
 
+# robocopy rather than computing relative paths by hand: the temp directory
+# can be reported in its short (8.3) form in one place and its long form in
+# another, which silently misplaces files.
 function Copy-Headers([string]$From, [string]$To) {
-    Get-ChildItem -Path $From -Recurse -Include *.h, *.hpp | ForEach-Object {
-        $rel = $_.FullName.Substring($From.Length).TrimStart('\')
-        $dst = Join-Path $To $rel
-        New-Item -ItemType Directory -Path (Split-Path $dst -Parent) -Force | Out-Null
-        Copy-Item $_.FullName $dst
-    }
+    & robocopy.exe $From $To *.h *.hpp /S /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "copying headers from $From failed (robocopy $LASTEXITCODE)" }
+    $global:LASTEXITCODE = 0
 }
 Copy-Headers (Join-Path $work "$root\libobs") $inc
 Copy-Headers (Join-Path $work "$root\frontend\api") $inc
@@ -91,6 +91,10 @@ foreach ($name in 'obs', 'obs-frontend-api') {
     & lib.exe /nologo /machine:x64 "/def:$def" "/out:$(Join-Path $lib "$name.lib")" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "lib.exe failed for $name" }
     Write-Host ("{0}.lib: {1} exports" -f $name, @($names).Count)
+}
+
+foreach ($header in 'obs.h', 'obs-module.h', 'obs-frontend-api.h', 'util\platform.h') {
+    if (-not (Test-Path (Join-Path $inc $header))) { throw "SDK is incomplete: $header is missing" }
 }
 
 Set-Content -Path (Join-Path $sdk 'VERSION') -Value $version -Encoding ASCII
