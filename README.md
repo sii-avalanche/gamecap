@@ -118,6 +118,13 @@ client/plugin/tests/run-obs-harness.sh "/mnt/d/path/to/OBS Studio" mp4_output mp
 cd server && uv run pytest
 ```
 
+Windows 上集成测试用 `client\plugin\tests\run-obs-harness.ps1 -ObsDir <OBS 目录>`。
+
+## CI 与发布
+
+- 每次推送和 PR 都会跑 `.github/workflows/ci.yml`：server 测试、插件核心单元测试、上传进程测试（Windows 和 Linux）、插件的 Windows 构建和 OBS 集成测试。CI 机器上没有 OBS，脚本会下载官方发布包。
+- 发布新版本：改 `client/plugin/src/obs/version.h` 里的版本号，提交后打同名标签并推送，例如 `git tag v0.1.0 && git push origin v0.1.0`。`.github/workflows/release.yml` 会构建并把安装包挂到 GitHub Release 上。标签和版本号不一致时发布会失败。
+
 录完一个会话后可以在本机直接检查、聚合或导出，不需要 server：
 
 ```bash

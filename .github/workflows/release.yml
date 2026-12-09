@@ -1,0 +1,62 @@
+name: Release
+
+# Pushing a tag like v0.1.0 builds the plugin and the uploader and publishes
+# the installable zip as a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  OBS_VERSION: "33.0.3"
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag matches the plugin version
+        run: |
+          $line = Select-String -Path client\plugin\src\obs\version.h -Pattern 'GAMECAP_VERSION "(.+)"'
+          $version = $line.Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+            throw "tag $env:GITHUB_REF_NAME does not match version.h ($version)"
+          }
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: client/uploader/go.mod
+          cache: false
+      - name: Cache OBS
+        uses: actions/cache@v4
+        with:
+          path: obs-studio
+          key: obs-${{ env.OBS_VERSION }}-windows-x64
+      - name: Get OBS
+        run: client\plugin\scripts\fetch-obs.ps1 -Version $env:OBS_VERSION -OutDir obs-studio
+      - name: Build plugin
+        run: client\plugin\scripts\build.ps1 -ObsDir obs-studio -Tests
+      - name: Unit tests
+        run: |
+          client\plugin\dist\core_tests.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Build uploader
+        working-directory: client/uploader
+        run: |
+          go test ./...
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          go build -trimpath -ldflags "-s -w" -o dist/gamecap-uploader.exe .
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Package
+        run: client\plugin\scripts\package.ps1
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = Get-ChildItem client\plugin\dist\gamecap-*-windows-x64.zip | Select-Object -First 1
+          gh release create $env:GITHUB_REF_NAME $zip.FullName --title "gamecap $env:GITHUB_REF_NAME" --generate-notes
+          if ($LASTEXITCODE -ne 0) { exit 1 }

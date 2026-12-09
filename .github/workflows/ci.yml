@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OBS_VERSION: "33.0.3"
+
+jobs:
+  server:
+    name: Server and data tools
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --locked
+      - run: uv run pytest
+
+  plugin-core:
+    name: Plugin core (unit tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: client/plugin/tests/run-core-tests.sh
+
+  uploader:
+    name: Uploader (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        working-directory: client/uploader
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: client/uploader/go.mod
+          cache: false
+      - name: Formatting
+        if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go build -o dist/ .
+
+  plugin:
+    name: Plugin (build and OBS integration test)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Cache OBS
+        uses: actions/cache@v4
+        with:
+          path: obs-studio
+          key: obs-${{ env.OBS_VERSION }}-windows-x64
+      - name: Get OBS
+        run: client\plugin\scripts\fetch-obs.ps1 -Version $env:OBS_VERSION -OutDir obs-studio
+      - name: Build
+        run: client\plugin\scripts\build.ps1 -ObsDir obs-studio -Tests
+      - name: Unit tests
+        run: |
+          client\plugin\dist\core_tests.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      # Drives the real libobs without its UI: records with file splitting
+      # while the plugin is loaded, then compares the frame log with the
+      # frames actually present in each video file.
+      - name: Integration test (MKV)
+        run: client\plugin\tests\run-obs-harness.ps1 -ObsDir obs-studio -OutputId ffmpeg_muxer -Ext mkv
+      - name: Integration test (hybrid MP4)
+        run: client\plugin\tests\run-obs-harness.ps1 -ObsDir obs-studio -OutputId mp4_output -Ext mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gamecap-plugin
+          path: client/plugin/dist/gamecap.dll
+          if-no-files-found: error
