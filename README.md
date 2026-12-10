@@ -172,7 +172,7 @@ client/uploader/wsl-go.sh build
 
 ### 构建（macOS）
 
-需要 Xcode 命令行工具、Go 1.22 或更新，以及一份 OBS.app（已安装的，或用 `client/plugin/scripts/fetch-obs.sh` 下载的官方发布包）。
+需要 Xcode 命令行工具、当前版本的 Go（Go 1.22 构建出的程序在新的 macOS 上无法启动），以及一份 OBS.app（已安装的，或用 `client/plugin/scripts/fetch-obs.sh` 下载的官方发布包）。
 
 ```bash
 cd client/plugin

@@ -47,8 +47,12 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # go.mod names the oldest Go the code needs. On macOS a current one is
+      # required: programs linked by Go 1.22 lack the LC_UUID load command
+      # and recent macOS refuses to start them.
       - uses: actions/setup-go@v5
         with:
+          go-version: ${{ runner.os == 'macOS' && 'stable' || '' }}
           go-version-file: client/uploader/go.mod
           cache: false
       - name: Formatting
@@ -68,7 +72,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - uses: actions/setup-go@v5
         with:
-          go-version-file: client/uploader/go.mod
+          go-version: stable # see the uploader job
           cache: false
       - name: Cache OBS
         uses: actions/cache@v4

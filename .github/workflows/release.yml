@@ -70,7 +70,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: client/uploader/go.mod
+          # Not the version from go.mod: programs linked by Go 1.22 lack the
+          # LC_UUID load command and recent macOS refuses to start them.
+          go-version: stable
           cache: false
       - name: Cache OBS
         uses: actions/cache@v4
