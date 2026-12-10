@@ -10,7 +10,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  OBS_VERSION: "33.0.3"
+  # The oldest OBS the plugin supports. OBS refuses a plugin that was built
+  # against a newer libobs than its own, so the build has to use this one.
+  OBS_VERSION: "31.0.4"
 
 jobs:
   server:
@@ -83,8 +85,6 @@ jobs:
       # frames actually present in each video file.
       - name: Integration test (MKV)
         run: client\plugin\tests\run-obs-harness.ps1 -ObsDir obs-studio -OutputId ffmpeg_muxer -Ext mkv
-      - name: Integration test (hybrid MP4)
-        run: client\plugin\tests\run-obs-harness.ps1 -ObsDir obs-studio -OutputId mp4_output -Ext mp4
       - uses: actions/upload-artifact@v4
         with:
           name: gamecap-plugin
@@ -93,9 +93,10 @@ jobs:
             client/plugin/dist/obs_harness.exe
           if-no-files-found: error
 
-  # The released plugin is built against one OBS version but is installed
-  # into whatever OBS the user has. Run the same binaries inside the older
-  # releases the README promises to support.
+  # The plugin is built against the oldest supported OBS but is installed
+  # into whatever OBS the user has. Run the same binaries inside newer
+  # releases. Hybrid MP4 is only tested where OBS writes it completely:
+  # before 33 it leaves the last frame out of every file.
   plugin-compat:
     name: Plugin on OBS ${{ matrix.obs }}
     needs: plugin
@@ -103,7 +104,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        obs: ["31.0.4", "31.1.2", "32.2.2"]
+        include:
+          - obs: "31.1.2"
+          - obs: "32.2.2"
+          - obs: "33.0.3"
+            hybrid: true
     defaults:
       run:
         shell: powershell
@@ -124,4 +129,5 @@ jobs:
       - name: Integration test (MKV)
         run: client\plugin\tests\run-obs-harness.ps1 -ObsDir obs-studio -OutputId ffmpeg_muxer -Ext mkv
       - name: Integration test (hybrid MP4)
+        if: matrix.hybrid
         run: client\plugin\tests\run-obs-harness.ps1 -ObsDir obs-studio -OutputId mp4_output -Ext mp4

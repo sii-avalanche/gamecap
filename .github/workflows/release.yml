@@ -10,7 +10,8 @@ permissions:
   contents: write
 
 env:
-  OBS_VERSION: "33.0.3"
+  # The oldest OBS the plugin supports; see ci.yml.
+  OBS_VERSION: "31.0.4"
 
 jobs:
   release:

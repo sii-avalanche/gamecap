@@ -72,7 +72,7 @@
 
 - 录制类型用"标准"，不要用"自定义输出（FFmpeg）"。
 - 录像质量不要选"无损"（那种模式下插件无法采集）。选"与串流画质相同"时能采集，但插件无法替你设置录像编码。
-- 录像格式 MKV 或混合 MP4 都可以。
+- 录像格式 MKV 或混合 MP4 都可以。OBS 33 之前的版本请用 MKV：那些版本写混合 MP4 时，每个文件会漏掉最后一帧，帧日志就和视频对不上了。插件会在日志里提醒。
 - 录像编码默认由插件设成 HEVC，需要支持硬件 HEVC 编码的显卡（NVIDIA GTX 10 系及以后、较新的 AMD 显卡）。没有时沿用 OBS 原来的编码器。
 
 码率由 OBS 的录像质量设置决定。实测 1080p60、"高质量，中等文件大小"档位下，H.264 约 10 到 12 Mbps，HEVC 再小两成左右；画面复杂的游戏会更高。上行带宽低于码率时不会丢数据，只是本地积压，录完后继续传。
@@ -166,5 +166,5 @@ WSL 里对应的是 `client/plugin/tests/run-obs-harness.sh`，还可以指定�
 
 ### CI 与发布
 
-- 每次推送和 PR 都会跑 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：上面三组测试，加上插件的 Windows 构建和集成测试。CI 机器上没有 OBS，会下载官方发布包。构建只针对一个 OBS 版本，构建出的同一份二进制还会放进 OBS 31.0、31.1、32.2 里各跑一遍集成测试。
+- 每次推送和 PR 都会跑 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：上面三组测试，加上插件的 Windows 构建和集成测试。CI 机器上没有 OBS，会下载官方发布包。构建针对支持的最低版本 OBS 31.0：OBS 会拒绝加载用更新版本编译的插件，所以不能用新版本构建。构建出的同一份二进制还会放进 OBS 31.1、32.2、33.0 里各跑一遍集成测试。
 - 发布新版本：改 `client/plugin/src/obs/version.h` 里的版本号并提交，然后打同名标签推送，例如 `git tag v0.2.0 && git push origin v0.2.0`。[`release.yml`](.github/workflows/release.yml) 会构建并把安装包挂到 Release 上。标签和版本号不一致时发布会失败。

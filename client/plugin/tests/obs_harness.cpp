@@ -84,6 +84,11 @@ int main(int argc, char **argv)
 	wchar_t wbin[MAX_PATH * 2] = {0};
 	MultiByteToWideChar(CP_UTF8, 0, bin_dir.c_str(), -1, wbin, MAX_PATH * 2);
 	AddDllDirectory(wbin);
+	// Releases before 33 do not use that list; they find what a plugin
+	// depends on along PATH.
+	std::wstring path(32767, L'\0');
+	path.resize(GetEnvironmentVariableW(L"PATH", &path[0], (DWORD)path.size()));
+	SetEnvironmentVariableW(L"PATH", (std::wstring(wbin) + L";" + path).c_str());
 	const std::string graphics_module = obs_dir + "/bin/64bit/libobs-d3d11.dll";
 
 	g_stopped = CreateEventW(nullptr, TRUE, FALSE, nullptr);
