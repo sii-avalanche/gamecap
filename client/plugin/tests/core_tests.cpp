@@ -364,6 +364,34 @@ static void test_late_event()
 	CHECK_EQ(json_int(j1, "late_events"), 1);
 }
 
+static void test_events_after_the_last_frame()
+{
+	printf("test_events_after_the_last_frame\n");
+	const std::string dir = temp_dir("after-end");
+	SessionWriter w(config(dir));
+	CHECK(w.start());
+	w.push_video_start("/v/0.mkv", 1, 60);
+	for (int n = 0; n < 30; n++)
+		w.push_frame(n, frame_time(n), n == 0, true);
+	w.push_event(ev(frame_time(29) + 5, EV_MOUSE_MOVE, 0, 1, 1)); // during the last frame
+	w.push_event(ev(frame_time(30), EV_MOUSE_MOVE, 0, 2, 2));     // the recording is over
+	w.push_event(ev(frame_time(40), EV_LAG, 0, 3, 0));
+	w.finish(0);
+
+	const std::string j0 = read_text(path_join(dir, "seg_00000.json"));
+	const long long end = json_int(j0, "end_cts_ns");
+	CHECK_EQ(end, frame_time(30));
+	const std::vector<Event> events = read_records<Event>(path_join(dir, "seg_00000.events"), kEventsMagic);
+	CHECK_EQ(json_int(j0, "event_count"), events.size());
+	int moves = 0;
+	for (const Event &e : events) {
+		CHECK((e.flags & EVF_SNAPSHOT) || (long long)e.t_ns < end);
+		if (e.type == EV_MOUSE_MOVE)
+			moves++;
+	}
+	CHECK_EQ(moves, 1);
+}
+
 static void test_empty_session()
 {
 	printf("test_empty_session\n");
@@ -452,6 +480,7 @@ int main()
 	test_reordered_split();
 	test_untimed_frames();
 	test_late_event();
+	test_events_after_the_last_frame();
 	test_empty_session();
 	test_threaded();
 	printf("%d checks, %d failures\n", g_checks, g_failures);

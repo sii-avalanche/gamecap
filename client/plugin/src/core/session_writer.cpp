@@ -442,12 +442,17 @@ void SessionWriter::handle_end(const OutItem &item)
 	}
 
 	ensure_start_known();
-	flush_events_before(UINT64_MAX);
 
 	uint64_t last = cur_.first_cts;
 	for (const FrameRecord &f : cur_.frames)
 		last = std::max(last, f.cts_ns);
-	close_segment(last + (uint64_t)ns_per_frame(), true);
+	const uint64_t end = last + (uint64_t)ns_per_frame();
+	// The recording ends with its last frame. What happens between that
+	// frame and the moment the output reports that it stopped is no more
+	// part of it than the input from before the first frame.
+	flush_events_before(end);
+	events_.clear();
+	close_segment(end, true);
 	write_manifest(item.stop_code);
 }
 
