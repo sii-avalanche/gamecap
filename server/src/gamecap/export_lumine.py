@@ -219,6 +219,18 @@ def convert_events(session: gr.Session, video_frames: dict[int, int] | None = No
     return macro, cursor
 
 
+def audio_in_segment(pts: int, duration: int, time_base: Fraction, start: Fraction, end: Fraction | None) -> bool:
+    """Whether an audio packet belongs to the segment that covers
+    [start, end) of the session, in seconds; `end` is None for the last one.
+
+    Each segment's file holds a little audio from either side of its own
+    video. A packet goes to the segment its midpoint lies in, so no stretch
+    of sound is taken twice and none is pushed later to make room.
+    """
+    middle = (pts + Fraction(duration, 2)) * time_base
+    return middle >= start and (end is None or middle < end)
+
+
 def _add_stream(out, template):
     """Output stream that receives the template's packets unchanged."""
     if hasattr(out, "add_stream_from_template"):
@@ -270,6 +282,7 @@ def join_video(session: gr.Session, dst: Path, notes: list[str]) -> tuple[int, f
             src_path = _segment_video(session, seg)
             recs = seg.frames()
             seg_offset_s = Fraction(seg.info["first_pts"], den)
+            seg_end_s = None if seg.info.get("final") else seg_offset_s + Fraction(seg.info["frame_count"] * num, den)
             with av.open(str(src_path)) as src:
                 v_in = src.streams.video[0]
                 a_in = list(src.streams.audio)
@@ -310,12 +323,15 @@ def join_video(session: gr.Session, dst: Path, notes: list[str]) -> tuple[int, f
                         tb = a_in[k].time_base
                         shift = int(round(seg_offset_s / tb))
                         pts = (packet.pts if packet.pts is not None else packet.dts) + shift
-                        # Segments can overlap by a fraction of an audio frame.
-                        pts = max(pts, a_next[k])
-                        packet.pts = packet.dts = pts
                         # The last packet of a file can come without a
                         # duration; timestamps must still strictly increase.
                         a_dur[k] = packet.duration or a_dur[k]
+                        if not audio_in_segment(pts, a_dur[k], tb, seg_offset_s, seg_end_s):
+                            continue
+                        # What is left can overlap the previous segment by
+                        # less than half a packet.
+                        pts = max(pts, a_next[k])
+                        packet.pts = packet.dts = pts
                         a_next[k] = pts + a_dur[k]
                         packet.stream = a_out[k]
                         out.mux(packet)
