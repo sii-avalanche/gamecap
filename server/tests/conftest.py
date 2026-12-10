@@ -21,18 +21,20 @@ def frame_time(n: int) -> int:
     return T0 + n * FRAME_NS
 
 
-def make_video(path: Path, frames: int, bframes: int = 2) -> list[int]:
+def make_video(path: Path, frames: int, bframes: int = 2, gop: int = 600, noise: int = 0) -> list[int]:
     """Writes a tiny H.264 + AAC file and returns the frame numbers of its
     video packets in file (decode) order."""
     with av.open(str(path), "w") as out:
         vs = out.add_stream("libx264", rate=FPS)
         vs.width, vs.height, vs.pix_fmt = 64, 48, "yuv420p"
-        vs.options = {"bf": str(bframes), "g": "600", "preset": "veryfast", "tune": "zerolatency" if not bframes else "film"}
+        vs.options = {"bf": str(bframes), "g": str(gop), "keyint_min": str(min(gop, 25)), "sc_threshold": "0", "preset": "veryfast", "tune": "zerolatency" if not bframes else "film"}
         au = out.add_stream("aac", rate=48000)
         au.layout = "stereo"
         for i in range(frames):
             frame = av.VideoFrame(64, 48, "yuv420p")
-            frame.planes[0].update(bytes([(i * 3) % 256]) * frame.planes[0].buffer_size)
+            size = frame.planes[0].buffer_size
+            # `noise` makes a segment cost more bits than a plain one.
+            frame.planes[0].update(bytes((i * 3 + (k * 37 * noise) % 251) % 256 for k in range(size)) if noise else bytes([(i * 3) % 256]) * size)
             frame.planes[1].update(bytes([128]) * frame.planes[1].buffer_size)
             frame.planes[2].update(bytes([128]) * frame.planes[2].buffer_size)
             frame.pts = i
@@ -69,6 +71,8 @@ class SessionBuilder:
     """
 
     SEGMENTS = (90, 60)
+    EXT = "mkv"  # the container OBS wrote
+    GOP = 600  # frames between keyframes: one group of pictures per segment
 
     def __init__(self, root: Path, sid: str = "20260101-000000-testsess", tail: int = 0):
         self.sid = sid
@@ -90,8 +94,8 @@ class SessionBuilder:
 
         first = 0
         for index, count in enumerate(self.SEGMENTS):
-            name = f"2026-01-01 00-00-{index:02d}.mkv"
-            order = make_video(self.dir / name, count)
+            name = f"2026-01-01 00-00-{index:02d}.{self.EXT}"
+            order = make_video(self.dir / name, count, gop=self.GOP, noise=index if self.EXT == "mp4" else 0)
             assert sorted(order) == list(range(count))
             tail = self.tail if index == len(self.SEGMENTS) - 1 else 0
             order = order[:tail] if tail < 0 else order + list(range(count, count + tail))

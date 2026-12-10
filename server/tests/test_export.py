@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import av
 import pytest
@@ -257,3 +258,106 @@ def test_partial_export_follows_the_game_to_its_folder(session: SessionBuilder, 
     assert not list((out / "unknown").iterdir())
     with av.open(str(folder / f"{session.sid}.m3u8")) as c:
         assert sum(1 for p in c.demux(c.streams.video[0]) if p.size) == 150
+
+
+def playlist_entries(playlist):
+    """(duration, size, offset, file) of every entry of a playlist."""
+    lines = playlist.read_text().splitlines()
+    found = []
+    for i, line in enumerate(lines):
+        if line.startswith("#EXTINF:"):
+            size, offset = lines[i + 1].removeprefix("#EXT-X-BYTERANGE:").split("@")
+            found.append((float(line.removeprefix("#EXTINF:").rstrip(",")), int(size), int(offset), lines[i + 2]))
+    return found
+
+
+def test_the_playlist_lists_the_fragments_inside_the_parts(tmp_path, monkeypatch):
+    """A player takes a whole entry before it shows any of it, so an entry
+    is a few seconds of video, not a minute."""
+
+    class ShortGroups(SessionBuilder):
+        GOP = 30  # half a second
+
+    monkeypatch.setattr(export_partial, "ENTRY_SECONDS", 0.5)
+    session = ShortGroups(tmp_path / "local")
+    session.build()
+    state = export_partial.advance(session.dir, tmp_path / "out")
+    playlist = Path(state["playlist"])
+    parts_dir = playlist.with_name(f"{session.sid}.parts")
+    entries = playlist_entries(playlist)
+
+    assert [e[3] for e in entries] == [f"{session.sid}.parts/00000.m4s"] * 3 + [f"{session.sid}.parts/00001.m4s"] * 2
+    assert [e[0] for e in entries] == [0.5] * 5
+    assert "#EXT-X-TARGETDURATION:1\n" in playlist.read_text()
+    for part in state["parts"]:
+        data = (parts_dir / part["file"]).read_bytes()
+        ranges = [(e[2], e[1]) for e in entries if e[3].endswith(part["file"])]
+        # The ranges follow one another and cover the part exactly ...
+        assert ranges[0][0] == 0 and sum(size for _, size in ranges) == len(data)
+        assert all(a[0] + a[1] == b[0] for a, b in zip(ranges, ranges[1:]))
+        # ... and each one starts a fragment.
+        assert all(data[offset + 4 : offset + 8] == b"moof" for offset, _ in ranges)
+        assert abs(sum(f["duration_s"] for f in part["fragments"]) - part["duration_s"]) < 1e-9
+
+    with av.open(str(playlist)) as c:
+        times = sorted(float(p.pts * p.time_base) for p in c.demux(c.streams.video[0]) if p.size)
+    assert len(times) == 150 and all(abs((b - a) * 60 - 1) < 1e-6 for a, b in zip(times, times[1:]))
+    with av.open(str(playlist)) as c:
+        assert sum(1 for _ in c.decode(video=0)) == 150
+
+
+def test_keyframes_close_together_do_not_make_tiny_playlist_entries(tmp_path):
+    """Scene changes or an all-intra encoder put keyframes a few frames
+    apart. An entry per keyframe would be a request per fraction of a second."""
+
+    class EveryFewFrames(SessionBuilder):
+        SEGMENTS = (300, 90)
+        GOP = 6  # a tenth of a second
+
+    session = EveryFewFrames(tmp_path / "local")
+    session.build()
+    state = export_partial.advance(session.dir, tmp_path / "out")
+    entries = playlist_entries(Path(state["playlist"]))
+    first = [e for e in entries if e[3].endswith("00000.m4s")]
+    second = [e for e in entries if e[3].endswith("00001.m4s")]
+    assert [round(e[0], 6) for e in first] == [2.0, 2.0, 1.0]  # five seconds of video, 50 keyframes
+    assert [round(e[0], 6) for e in second] == [1.5]
+    with av.open(state["playlist"]) as c:
+        assert sum(1 for p in c.demux(c.streams.video[0]) if p.size) == 390
+
+    # Parts cut finer than that, as an earlier version wrote them, are joined in the playlist.
+    fine = [{"offset": 10 * i, "size": 10, "duration_s": 0.125} for i in range(38)]
+    joined = export_partial.playlist_entries(fine)
+    # 4.75 seconds: two entries of two seconds, and the short rest goes with the second.
+    assert [(e["offset"], e["size"], e["duration_s"]) for e in joined] == [(0, 160, 2.0), (160, 220, 2.75)]
+
+
+def test_every_part_of_a_session_has_the_same_header(tmp_path):
+    """MP4 files carry a bit rate, and it differs from segment to segment.
+    It must not end up in the parts' header, or a player would have to set
+    up its decoder again for every part."""
+
+    class FromMp4(SessionBuilder):
+        EXT = "mp4"
+
+    session = FromMp4(tmp_path / "local")
+    session.build()
+    sizes = [(session.dir / info["video_file"]).stat().st_size / info["frame_count"] for info in session.segments]
+    assert sizes[1] > 2 * sizes[0]  # the fixture's segments really differ in bit rate
+    state = export_partial.advance(session.dir, tmp_path / "out")
+    assert state["parts"][0]["init"] == state["parts"][1]["init"]
+    assert Path(state["playlist"]).read_text().count("#EXT-X-MAP") == 1
+    assert len(list(Path(state["playlist"]).with_name(f"{session.sid}.parts").glob("init-*"))) == 1
+
+
+def test_parts_from_before_fragments_were_listed_get_them(session: SessionBuilder, tmp_path):
+    state = export_partial.advance(session.dir, tmp_path / "out")
+    playlist = Path(state["playlist"])
+    wanted = playlist.read_text()
+    # What a server that listed whole parts left behind.
+    for part in state["parts"]:
+        del part["fragments"]
+    playlist.write_text("#EXTM3U\n#EXT-X-ENDLIST\n")
+    state = export_partial.advance(session.dir, tmp_path / "out", state)
+    assert all(part["fragments"] for part in state["parts"])
+    assert playlist.read_text() == wanted
