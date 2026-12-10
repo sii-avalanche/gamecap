@@ -61,6 +61,8 @@ jobs:
   plugin-macos:
     name: Plugin on macOS (build and OBS integration test)
     runs-on: macos-latest
+    env:
+      OBS_LATEST: "33.0.3"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -74,11 +76,13 @@ jobs:
           path: |
             obs-arm64
             obs-x86_64
-          key: obs-${{ env.OBS_VERSION }}-macos
+            obs-latest
+          key: obs-${{ env.OBS_VERSION }}-${{ env.OBS_LATEST }}-macos
       - name: Get OBS
         run: |
           client/plugin/scripts/fetch-obs.sh "$OBS_VERSION" arm64 obs-arm64
           client/plugin/scripts/fetch-obs.sh "$OBS_VERSION" x86_64 obs-x86_64
+          client/plugin/scripts/fetch-obs.sh "$OBS_LATEST" arm64 obs-latest
       - name: Build
         run: |
           client/plugin/scripts/build-uploader.sh
@@ -86,13 +90,17 @@ jobs:
       - name: Unit tests
         run: client/plugin/dist/core_tests
       # Same test as on Windows: the real libobs without its UI records with
-      # file splitting while the plugin is loaded.
-      - name: Integration test (MKV)
+      # file splitting while the plugin is loaded. First inside the OBS the
+      # plugin was built against, then inside the current one, which is also
+      # the first to write hybrid MP4 / MOV files completely.
+      - name: Integration test (MKV, oldest OBS)
         run: client/plugin/tests/run-obs-harness-mac.sh --obs obs-arm64/OBS.app ffmpeg_muxer mkv
+      - name: Integration test (MKV)
+        run: client/plugin/tests/run-obs-harness-mac.sh --obs obs-latest/OBS.app ffmpeg_muxer mkv
       - name: Integration test (hybrid MP4)
-        run: client/plugin/tests/run-obs-harness-mac.sh --obs obs-arm64/OBS.app mp4_output mp4
+        run: client/plugin/tests/run-obs-harness-mac.sh --obs obs-latest/OBS.app mp4_output mp4
       - name: Integration test (hybrid MOV)
-        run: client/plugin/tests/run-obs-harness-mac.sh --obs obs-arm64/OBS.app mov_output mov
+        run: client/plugin/tests/run-obs-harness-mac.sh --obs obs-latest/OBS.app mov_output mov
       - name: Package
         run: client/plugin/scripts/package.sh
       - uses: actions/upload-artifact@v4

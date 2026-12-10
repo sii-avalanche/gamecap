@@ -30,11 +30,14 @@ url="https://github.com/obsproject/obs-studio/archive/refs/tags/$version.tar.gz"
 echo "Downloading $url"
 curl -fsSL --retry 3 -o "$work/obs.tar.gz" "$url"
 root="obs-studio-$version"
-tar -xzf "$work/obs.tar.gz" -C "$work" "$root/libobs" "$root/frontend/api"
+# The frontend API headers moved from UI/ to frontend/ in OBS 31.1.
+api="frontend/api"
+tar -tzf "$work/obs.tar.gz" "$root/$api/obs-frontend-api.h" >/dev/null 2>&1 || api="UI/obs-frontend-api"
+tar -xzf "$work/obs.tar.gz" -C "$work" "$root/libobs" "$root/$api"
 
 inc="$work/sdk/include"
 mkdir -p "$inc"
-for src in libobs frontend/api; do
+for src in libobs "$api"; do
 	rsync -a --prune-empty-dirs --include='*/' --include='*.h' --include='*.hpp' --exclude='*' \
 		"$work/$root/$src/" "$inc/"
 done

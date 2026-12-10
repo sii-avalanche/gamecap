@@ -2,8 +2,8 @@ Gamecap for OBS Studio (macOS)
 ==============================
 
 要求 / Requirements
-  macOS 13 或更新，OBS Studio 31 或更新。Apple 芯片和 Intel 都支持。
-  macOS 13 or newer, OBS Studio 31 or newer. Apple silicon and Intel.
+  macOS 12.5 或更新，OBS Studio 31 或更新。Apple 芯片和 Intel 都支持。
+  macOS 12.5 or newer, OBS Studio 31 or newer. Apple silicon and Intel.
 
 安装 / Install
   1. 退出 OBS。

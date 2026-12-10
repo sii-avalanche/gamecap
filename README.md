@@ -11,7 +11,7 @@
 
 ## 录制端：安装和使用
 
-要求 OBS Studio 31 或更新，系统是 Windows 10/11 64 位，或 macOS 13 及以上（Apple 芯片和 Intel 都支持）。两个系统录出来的数据格式相同。
+要求 OBS Studio 31 或更新，系统是 Windows 10/11 64 位，或 macOS 12.5 及以上（Apple 芯片和 Intel 都支持）。两个系统录出来的数据格式相同。
 
 ### 安装（Windows）
 
@@ -183,6 +183,8 @@ scripts/package.sh               # 打成发布用的压缩包
 ```
 
 `build.sh` 默认找 `/Applications/OBS.app` 和 Steam 里的 OBS，按本机架构构建；用 `--obs` 指定别的 OBS.app。要构建通用二进制，用 `--obs-arm64` 和 `--obs-x86_64` 分别给出两种架构的 OBS.app。插件只做了临时签名，没有公证。
+
+构建出的插件只能在不低于所用 OBS 版本的 OBS 里加载，所以发布包是针对 OBS 31.0 构建的；给自己用时针对本机的 OBS 构建即可。
 
 `dist/input_probe <游戏的 bundle id 或可执行文件名> [秒数]` 不经过 OBS，直接把采集到的键鼠事件打印出来，用来确认权限、键码换算、鼠标原始位移和光标锁定的判断在某个游戏上是否正常。运行它的终端需要"输入监控"权限。
 
