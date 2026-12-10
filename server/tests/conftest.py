@@ -61,12 +61,18 @@ def ev(t: int, type_: int, flags: int = 0, a: int = 0, b: int = 0) -> bytes:
 
 
 class SessionBuilder:
-    """Two segments of 90 and 60 frames with a scripted input sequence."""
+    """Two segments of 90 and 60 frames with a scripted input sequence.
+
+    tail: how the last segment's frame log differs from its video at the very
+    end. +n: n records for packets that are not in the video; -n: the video's
+    last n packets have no record.
+    """
 
     SEGMENTS = (90, 60)
 
-    def __init__(self, root: Path, sid: str = "20260101-000000-testsess"):
+    def __init__(self, root: Path, sid: str = "20260101-000000-testsess", tail: int = 0):
         self.sid = sid
+        self.tail = tail
         self.dir = root / sid
         self.dir.mkdir(parents=True)
         self.segments: list[dict] = []
@@ -87,6 +93,8 @@ class SessionBuilder:
             name = f"2026-01-01 00-00-{index:02d}.mkv"
             order = make_video(self.dir / name, count)
             assert sorted(order) == list(range(count))
+            tail = self.tail if index == len(self.SEGMENTS) - 1 else 0
+            order = order[:tail] if tail < 0 else order + list(range(count, count + tail))
             frames = b"".join(
                 gr._FRAME.pack(first + n, frame_time(first + n), gr.FRF_KEYFRAME if n == 0 else 0, 0) for n in order
             )
@@ -106,8 +114,8 @@ class SessionBuilder:
                 "first_pts": first,
                 "first_frame": first,
                 "first_cts_ns": frame_time(first),
-                "end_cts_ns": frame_time(first + count),
-                "frame_count": count,
+                "end_cts_ns": frame_time(first + count + max(tail, 0)),
+                "frame_count": len(order),
                 "estimated_frames": 0,
                 "event_count": len(events),
                 "late_events": 0,
@@ -124,7 +132,7 @@ class SessionBuilder:
                         "format_version": 1,
                         "stop_code": 0,
                         "segment_count": len(self.segments),
-                        "total_frames": first,
+                        "total_frames": sum(s["frame_count"] for s in self.segments),
                         "segments": self.segments,
                     }
                 ),

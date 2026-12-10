@@ -22,12 +22,17 @@ class Jobs:
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._thread: threading.Thread | None = None
 
-    def start(self) -> None:
-        # Pick up sessions that finished uploading but were not processed
-        # (the server was stopped in between).
+    def enqueue_unfinished(self) -> None:
+        """Queues every received session whose check or export has not run,
+        e.g. because the server was stopped in between."""
         for state in self.storage.list_sessions():
-            if state["status"] != "receiving" and "validation" not in state:
+            if state["status"] == "receiving":
+                continue
+            if "validation" not in state or (self.export_dir is not None and "export" not in state):
                 self.enqueue(state["session_id"])
+
+    def start(self) -> None:
+        self.enqueue_unfinished()
         self._thread = threading.Thread(target=self._run, name="gamecap-jobs", daemon=True)
         self._thread.start()
 
@@ -58,9 +63,20 @@ class Jobs:
                 self.process(sid)
 
     def process(self, sid: str) -> None:
+        """Runs whichever of the two steps the session still lacks."""
         directory = self.storage.session_dir(sid)
         try:
             state = self.storage.load_state(sid)
+        except Exception:
+            log.exception("session %s: cannot read its state", sid)
+            return
+        if "validation" not in state:
+            self._validate(sid, directory, state)
+        if self.export_dir is not None and "export" not in state:
+            self._export(sid, directory)
+
+    def _validate(self, sid: str, directory: Path, state: dict) -> None:
+        try:
             aborted = state["status"] == "aborted"
             report = verify.verify(directory, require_manifest=not aborted)
             flags = [f"segment {i}: {flag}" for i, seal in sorted(state["segments"].items()) for flag in seal["flags"]]
@@ -68,6 +84,9 @@ class Jobs:
                 "ok": not report.errors and not flags,
                 "errors": report.errors + flags,
                 "notes": report.notes,
+                # Video frames minus frame records at the end of the
+                # recording; not an error, but worth telling apart.
+                "tail_diff": report.tail_diff,
                 "checked_at": time.time(),
             }
         except Exception as err:  # a broken upload must not stop the queue
@@ -76,8 +95,7 @@ class Jobs:
         self.storage.update_state(sid, validation=validation)
         log.info("session %s: validation %s", sid, "ok" if validation["ok"] else f"FAILED {validation['errors']}")
 
-        if self.export_dir is None:
-            return
+    def _export(self, sid: str, directory: Path) -> None:
         try:
             result = export_lumine.export_session(directory, self.export_dir)
             export = {

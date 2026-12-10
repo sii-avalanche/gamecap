@@ -63,5 +63,5 @@ Write-Host "session: $($session.FullName)"
 # A Windows-side environment of its own: the repository's .venv may belong
 # to another platform when the checkout lives inside WSL.
 $env:UV_PROJECT_ENVIRONMENT = Join-Path $env:LOCALAPPDATA 'gamecap-harness-venv'
-& uv run --quiet --project $serverDir gamecap-verify $session.FullName --video-dir $session.FullName --expect-segments-min $MinSegments
+& uv run --quiet --project $serverDir gamecap-verify $session.FullName --video-dir $session.FullName --expect-segments-min $MinSegments --strict-tail
 if ($LASTEXITCODE -ne 0) { throw 'session verification failed' }

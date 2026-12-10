@@ -64,12 +64,20 @@ def lumine_key_code(e: gr.Event) -> int:
 
 
 def game_folder_name(session: gr.Session) -> str:
+    """Folder a session is exported into: the game's executable name.
+
+    The executable name stays the same from one recording to the next. A
+    window title does not (language, version or frame rate in the title), so
+    it is only the fallback.
+    """
     targets = session.meta.get("targets") or []
-    name = ""
-    if targets:
-        name = targets[0].get("title") or Path(targets[0].get("exe", "")).stem
-    name = re.sub(r"[^0-9a-z]+", "_", name.lower()).strip("_")
-    return name or "unknown"
+    target = targets[0] if targets else {}
+    for raw in (Path(target.get("exe") or "").stem, target.get("title") or ""):
+        # \w keeps letters of any script, so a non-Latin name survives.
+        name = re.sub(r"\W+", "_", raw.lower()).strip("_")
+        if name:
+            return name
+    return "unknown"
 
 
 @dataclass
@@ -96,9 +104,14 @@ class _Timeline:
     mapping right across pauses, where the clock jumps and the video does not.
     """
 
-    def __init__(self, session: gr.Session):
+    def __init__(self, session: gr.Session, video_frames: dict[int, int] | None = None):
         _num, den = session.timebase
-        frames = sorted((f for seg in session.segments for f in seg.frames()), key=lambda f: f.pts)
+        # Only frames that are in the video: at the very end of a recording
+        # the frame log can hold a record or two more (docs/data-format.md).
+        limits = video_frames or {}
+        frames = sorted(
+            (f for seg in session.segments for f in seg.frames()[: limits.get(seg.index)]), key=lambda f: f.pts
+        )
         self.cts = [f.cts_ns for f in frames]
         self.video_ms = [f.pts * 1000.0 / den for f in frames]
         self.frame_ns = session.frame_ns
@@ -114,9 +127,13 @@ class _Timeline:
         return self.video_ms[i] + min(into, self.frame_ns) / 1e6
 
 
-def convert_events(session: gr.Session) -> tuple[list[dict], list[dict]]:
-    """Returns (macro events, absolute cursor events) as Lumine2 dicts."""
-    timeline = _Timeline(session)
+def convert_events(session: gr.Session, video_frames: dict[int, int] | None = None) -> tuple[list[dict], list[dict]]:
+    """Returns (macro events, absolute cursor events) as Lumine2 dicts.
+
+    video_frames: per segment index, how many of its frame records are in
+    the video (default: all of them).
+    """
+    timeline = _Timeline(session, video_frames)
     video = session.meta.get("video", {})
     out_w, out_h = video.get("width", 1920), video.get("height", 1080)
 
@@ -208,12 +225,15 @@ def _add_stream(out, template):
     return out.add_stream(template=template)  # PyAV < 13
 
 
-def join_video(session: gr.Session, dst: Path, notes: list[str]) -> tuple[int, float]:
+def join_video(session: gr.Session, dst: Path, notes: list[str]) -> tuple[int, float, dict[int, int]]:
     """Joins the segment videos into one MP4 without re-encoding.
 
     Video timestamps are rebuilt from the frame log, so frame n of the
     session sits at exactly n / fps; audio is shifted by each segment's start.
-    Returns (video frames, duration in seconds).
+    A video packet and a frame record belong together when they are at the
+    same position in their segment; whatever one side has beyond the other
+    is left out. Returns (video frames, duration in seconds, frames written
+    per segment index).
     """
     num, den = session.timebase
     # A fine timebase that represents frame times exactly.
@@ -224,6 +244,7 @@ def join_video(session: gr.Session, dst: Path, notes: list[str]) -> tuple[int, f
     v_out = None
     a_out: list = []
     frames_written = 0
+    per_segment: dict[int, int] = {}
     last_end = 0.0
     a_next: list[int] = []
     a_dur: list[int] = []  # last known packet duration per audio track
@@ -258,13 +279,14 @@ def join_video(session: gr.Session, dst: Path, notes: list[str]) -> tuple[int, f
                     raise ValueError(f"segment {seg.index}: number of audio tracks changed")
 
                 vi = 0
+                extra = 0
                 for packet in src.demux(v_in, *a_in):
                     if packet.size == 0 or packet.dts is None and packet.pts is None:
                         continue
                     if packet.stream.type == "video":
                         if vi >= len(recs):
-                            notes.append(f"segment {seg.index}: video has more packets than the frame log; extra ones dropped")
-                            break
+                            extra += 1
+                            continue
                         rec = recs[vi]
                         vi += 1
                         packet.pts = rec.pts * 256
@@ -290,11 +312,14 @@ def join_video(session: gr.Session, dst: Path, notes: list[str]) -> tuple[int, f
                         a_next[k] = pts + a_dur[k]
                         packet.stream = a_out[k]
                         out.mux(packet)
+                per_segment[seg.index] = vi
+                if extra:
+                    notes.append(f"segment {seg.index}: video has {extra} packet(s) more than the frame log; left out")
                 if vi != len(recs):
                     notes.append(f"segment {seg.index}: video has {vi} packets, frame log has {len(recs)}")
     finally:
         out.close()
-    return frames_written, last_end
+    return frames_written, last_end, per_segment
 
 
 def export_session(session_dir: Path, out_dir: Path, game: str | None = None, key: str | None = None) -> ExportResult:
@@ -314,8 +339,8 @@ def export_session(session_dir: Path, out_dir: Path, game: str | None = None, ke
     # Write to temporary names so an interrupted export leaves nothing that
     # looks complete.
     tmp_video = result.video.with_suffix(".mp4.tmp")
-    result.frames, result.duration_s = join_video(session, tmp_video, result.notes)
-    macro, cursor = convert_events(session)
+    result.frames, result.duration_s, per_segment = join_video(session, tmp_video, result.notes)
+    macro, cursor = convert_events(session, per_segment)
     for path, events in ((result.macro_events, macro), (result.cursor_events, cursor)):
         tmp = path.with_suffix(path.suffix + ".tmp")
         with tmp.open("w", encoding="utf-8") as f:
