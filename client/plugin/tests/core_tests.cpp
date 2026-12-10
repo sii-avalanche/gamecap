@@ -538,6 +538,20 @@ static void test_upload_status()
 	CHECK(says(r, "<Unreachable:dial tcp: connection refused><Kept:1>", false));
 	r.state = "error";
 	CHECK(says(r, "<Error:dial tcp: connection refused><Kept:1>", false));
+
+	auto says_update = [&](const UploadReport &rep, const char *want, bool ok) {
+		const UploadStatusText got = describe_update(rep, "0.3.0", text);
+		if (got.text != want)
+			printf("  got %s\n", got.text.c_str());
+		return got.text == want && got.ok == ok;
+	};
+	UploadReport u;
+	CHECK(says_update(u, "v0.3.0", true));
+	u.update_state = "ready";
+	u.update_version = "0.4.0";
+	CHECK(says_update(u, "v0.3.0 — <Ready:0.4.0>", true));
+	u.update_state = "permission_denied";
+	CHECK(says_update(u, "v0.3.0 — <PermissionDenied:0.4.0>", false));
 }
 
 int main()

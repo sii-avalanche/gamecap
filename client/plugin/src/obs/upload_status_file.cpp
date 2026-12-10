@@ -5,6 +5,7 @@
 #include <obs-module.h>
 
 #include "../core/upload_status.h"
+#include "version.h"
 
 namespace gamecap {
 
@@ -17,6 +18,12 @@ const long long kStaleSeconds = 180;
 std::string status_text(const char *key)
 {
 	const std::string full = std::string("Gamecap.Settings.UploadStatus.") + key;
+	return obs_module_text(full.c_str());
+}
+
+std::string update_text(const char *key)
+{
+	const std::string full = std::string("Gamecap.Settings.UpdateStatus.") + key;
 	return obs_module_text(full.c_str());
 }
 
@@ -38,11 +45,14 @@ UploadStatus read_upload_status(const Config &cfg, long long stamp)
 			report.nickname = obs_data_get_string(data, "nickname");
 			report.tokens_required = obs_data_get_bool(data, "tokens_required");
 			report.pending = (int)obs_data_get_int(data, "pending_sessions");
+			report.update_state = obs_data_get_string(data, "update_state");
+			report.update_version = obs_data_get_string(data, "update_version");
 		}
 		obs_data_release(data);
 	}
 	const UploadStatusText described = describe_upload(report, status_text);
-	return UploadStatus{described.text, described.ok, current};
+	const UploadStatusText updated = describe_update(report, GAMECAP_VERSION, update_text);
+	return UploadStatus{described.text, described.ok, current, updated.text, updated.ok};
 }
 
 } // namespace gamecap

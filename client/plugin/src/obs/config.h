@@ -27,6 +27,7 @@ struct Config {
 	// Lines of the recorded picture; OBS's output resolution is set to
 	// match. 0: leave OBS's setting alone.
 	int record_height = 1080;
+	bool auto_update = true;
 	std::string client_id;
 
 	std::string config_path; // where this was loaded from

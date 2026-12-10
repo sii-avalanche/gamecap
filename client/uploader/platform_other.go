@@ -3,8 +3,12 @@
 package main
 
 import (
+	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 )
@@ -50,3 +54,14 @@ func acquireSingleInstance(name string) bool {
 }
 
 var singleInstanceLock *os.File
+
+func platformSystemProxy(req *http.Request) (*url.URL, error) {
+	if runtime.GOOS != "darwin" {
+		return nil, nil
+	}
+	out, err := exec.Command("/usr/sbin/scutil", "--proxy").Output()
+	if err != nil {
+		return nil, nil
+	}
+	return parseScutilProxy(req.URL, string(out))
+}

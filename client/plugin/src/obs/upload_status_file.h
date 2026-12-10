@@ -11,6 +11,8 @@ struct UploadStatus {
 	std::string text;
 	bool ok;      // false: shown as a warning
 	bool current; // the report belongs to the settings with the stamp asked for
+	std::string update_text;
+	bool update_ok = true;
 };
 
 // stamp: what save_config() returned, to ask whether the uploader has

@@ -24,6 +24,12 @@ type Config struct {
 	// into the status file, so the settings window can tell a status that
 	// belongs to what it has just saved from an older one.
 	SettingsStamp int64 `json:"settings_stamp"`
+	// nil when absent from config.json, which defaults to enabled.
+	AutoUpdate *bool `json:"auto_update,omitempty"`
+}
+
+func (c Config) AutoUpdateEnabled() bool {
+	return c.AutoUpdate == nil || *c.AutoUpdate
 }
 
 func (c Config) Retention() time.Duration {

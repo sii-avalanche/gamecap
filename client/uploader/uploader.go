@@ -29,6 +29,7 @@ type Uploader struct {
 	Now          func() time.Time
 	FileClosed   func(path string) bool
 	ProcessAlive func(pid int) bool
+	UpdateStatus func() updateStatus
 
 	metaSent    map[string]string // session id -> digest of the meta.json last sent
 	quotaWarned time.Time

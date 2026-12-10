@@ -36,6 +36,8 @@ type uploadState struct {
 	LastUploadUnix int64  `json:"last_upload_unix,omitempty"`
 	ServerURL      string `json:"server_url"`
 	SettingsStamp  int64  `json:"settings_stamp"` // of the settings this pass ran with
+	UpdateState    string `json:"update_state,omitempty"`
+	UpdateVersion  string `json:"update_version,omitempty"`
 }
 
 // refusal returns the server's reason when err says that our token or
@@ -121,6 +123,11 @@ func (u *Uploader) writeStatus(pending int, failed bool) {
 	st.ServerURL = u.Cfg.ServerURL
 	st.SettingsStamp = u.Cfg.SettingsStamp
 	st.Pending = pending
+	if u.UpdateStatus != nil {
+		us := u.UpdateStatus()
+		st.UpdateState = us.State
+		st.UpdateVersion = us.Version
+	}
 	now := u.Now()
 	same := u.written
 	same.UpdatedUnix = st.UpdatedUnix

@@ -11,9 +11,10 @@ command -v "$go" >/dev/null || { echo "Go not found; install it or set GO=/path/
 uploader="$plugin_dir/../uploader"
 out="$uploader/dist"
 mkdir -p "$out"
+version="$(gamecap_version)"
 for arch in arm64 amd64; do
 	(cd "$uploader" && CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" \
-		"$go" build -trimpath -ldflags "-s -w" -o "$out/gamecap-uploader-$arch" .)
+		"$go" build -trimpath -ldflags "-s -w -X main.version=$version" -o "$out/gamecap-uploader-$arch" .)
 done
 # Go 1.22 and earlier leave out the LC_UUID load command, and recent macOS
 # refuses to start a program without it.

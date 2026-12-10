@@ -167,6 +167,7 @@ if ($portableMode) {
     } finally {
         if (Test-Path $tmp) { Remove-Item -Path $tmp -Recurse -Force }
     }
+    try { & icacls $dest /grant '*S-1-5-32-545:(OI)(CI)M' /T /Q 2>$null | Out-Null } catch {}
     Write-Host "Installed Gamecap to $dest"
 }
 

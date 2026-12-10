@@ -15,7 +15,9 @@ import (
 	"time"
 )
 
-const userAgent = "gamecap-uploader/" + version
+func userAgent() string {
+	return "gamecap-uploader/" + version
+}
 
 // Client speaks the upload protocol described in docs/upload-protocol.md.
 type Client struct {
@@ -73,7 +75,7 @@ func (c *Client) do(ctx context.Context, method, u string, body io.Reader, conte
 	if sr, ok := body.(*io.SectionReader); ok {
 		req.ContentLength = sr.Size()
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", userAgent())
 	req.Header.Set("X-Gamecap-Client", c.ClientID)
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)

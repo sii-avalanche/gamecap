@@ -294,6 +294,8 @@ try {
             } finally {
                 if (Test-Path $tmp) { Remove-Item -Path $tmp -Recurse -Force }
             }
+            # Allow non-elevated auto-updates even when installed as Administrator.
+            try { & icacls $dest /grant '*S-1-5-32-545:(OI)(CI)M' /T /Q 2>$null | Out-Null } catch {}
             Write-Host "Installed Gamecap $tag to $dest"
         }
     } catch [System.UnauthorizedAccessException] {

@@ -15,6 +15,8 @@ struct UploadReport {
 	std::string nickname;
 	bool tokens_required = false;
 	int pending = 0; // sessions with something left to send
+	std::string update_state;
+	std::string update_version;
 };
 
 struct UploadStatusText {
@@ -27,5 +29,7 @@ struct UploadStatusText {
 using UploadTextLookup = std::function<std::string(const char *key)>;
 
 UploadStatusText describe_upload(const UploadReport &report, const UploadTextLookup &text);
+UploadStatusText describe_update(const UploadReport &report, const std::string &current_version,
+				 const UploadTextLookup &text);
 
 } // namespace gamecap

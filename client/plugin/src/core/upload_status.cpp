@@ -50,4 +50,17 @@ UploadStatusText describe_upload(const UploadReport &r, const UploadTextLookup &
 	return {out, false};
 }
 
+UploadStatusText describe_update(const UploadReport &r, const std::string &current_version,
+				 const UploadTextLookup &text)
+{
+	const std::string base = "v" + current_version;
+	if (!r.update_version.empty()) {
+		if (r.update_state == "ready")
+			return {base + " — " + fill(text("Ready"), r.update_version), true};
+		if (r.update_state == "permission_denied")
+			return {base + " — " + fill(text("PermissionDenied"), r.update_version), false};
+	}
+	return {base, true};
+}
+
 } // namespace gamecap

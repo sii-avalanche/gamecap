@@ -52,13 +52,16 @@ void config_to_settings(const Config &cfg, obs_data_t *settings)
 	obs_data_set_string(settings, "server_url", cfg.server_url.c_str());
 	obs_data_set_string(settings, "token", cfg.token.c_str());
 	obs_data_set_string(settings, "nickname", cfg.nickname.c_str());
-	obs_data_set_string(settings, "upload_status", read_upload_status(cfg).text.c_str());
+	const UploadStatus status = read_upload_status(cfg);
+	obs_data_set_string(settings, "upload_status", status.text.c_str());
 	obs_data_set_string(settings, "data_dir", cfg.data_dir.c_str());
 	obs_data_set_string(settings, "target_exes", join_exes(cfg).c_str());
 	obs_data_set_int(settings, "disk_quota_gb", cfg.disk_quota_gb);
 	obs_data_set_bool(settings, "game_audio_only", cfg.game_audio_only);
 	obs_data_set_string(settings, "video_codec", cfg.video_codec.c_str());
 	obs_data_set_int(settings, "record_height", cfg.record_height);
+	obs_data_set_bool(settings, "auto_update", cfg.auto_update);
+	obs_data_set_string(settings, "plugin_version", status.update_text.c_str());
 }
 
 void fill_window_list(obs_property_t *list, const std::string &current)
@@ -159,6 +162,7 @@ void settings_defaults(obs_data_t *settings)
 	obs_data_set_default_bool(settings, "game_audio_only", def.game_audio_only);
 	obs_data_set_default_string(settings, "video_codec", def.video_codec.c_str());
 	obs_data_set_default_int(settings, "record_height", def.record_height);
+	obs_data_set_default_bool(settings, "auto_update", def.auto_update);
 	obs_data_set_default_string(settings, "note", PT("Note"));
 #ifdef __APPLE__
 	obs_data_set_default_string(settings, "input_access",
@@ -181,6 +185,7 @@ void settings_update(void *, obs_data_t *settings)
 	cfg.game_audio_only = obs_data_get_bool(settings, "game_audio_only");
 	cfg.video_codec = obs_data_get_string(settings, "video_codec");
 	cfg.record_height = (int)obs_data_get_int(settings, "record_height");
+	cfg.auto_update = obs_data_get_bool(settings, "auto_update");
 	const std::string exes = obs_data_get_string(settings, "target_exes");
 	if (!exes.empty())
 		cfg.target_exes.push_back(exes); // already ";"-separated
@@ -231,8 +236,9 @@ obs_properties_t *settings_properties(void *data)
 	obs_property_set_long_description(p, T("Nickname.Tip"));
 	p = obs_properties_add_button2(props, "check_upload", T("CheckUpload"), check_upload_clicked, data);
 	obs_property_set_long_description(p, T("CheckUpload.Tip"));
+	const UploadStatus status = read_upload_status(load_config());
 	p = obs_properties_add_text(props, "upload_status", T("UploadStatus"), OBS_TEXT_INFO);
-	if (!read_upload_status(load_config()).ok)
+	if (!status.ok)
 		obs_property_text_set_info_type(p, OBS_TEXT_INFO_WARNING);
 
 	p = obs_properties_add_int(props, "retention_minutes", T("RetentionMinutes"), 0, 100000, 1);
@@ -268,6 +274,12 @@ obs_properties_t *settings_properties(void *data)
 	p = obs_properties_add_int(props, "disk_quota_gb", T("DiskQuota"), 1, 100000, 1);
 	obs_property_int_set_suffix(p, " GB");
 	obs_property_set_long_description(p, T("DiskQuota.Tip"));
+
+	p = obs_properties_add_bool(props, "auto_update", T("AutoUpdate"));
+	obs_property_set_long_description(p, T("AutoUpdate.Tip"));
+	p = obs_properties_add_text(props, "plugin_version", T("PluginVersion"), OBS_TEXT_INFO);
+	if (!status.update_ok)
+		obs_property_text_set_info_type(p, OBS_TEXT_INFO_WARNING);
 
 #ifdef __APPLE__
 	// Without this permission no keyboard input reaches the plugin, and

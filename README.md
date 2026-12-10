@@ -136,6 +136,8 @@ Open **Tools → Gamecap Settings…** to configure. Changes apply the next time
 | **Recording codec** | HEVC | Configures OBS to use hardware HEVC encoding, or selects *Leave OBS's setting alone*. Restart OBS after changing. |
 | **Recording resolution** | 1080p | Sets OBS's output (scaled) resolution to this height, keeping the canvas's shape and never exceeding the canvas: 720p / 1080p / 1440p / 2160p, or *Leave OBS's setting alone*. Applies as soon as you confirm, unless OBS is recording or streaming. |
 | **Local disk warning threshold** | 50 GB | Logs a warning when unuploaded local recordings exceed this size; never deletes unuploaded data. |
+| **Automatically update Gamecap** | On | Checks GitHub Releases in the background and installs newer versions after OBS closes. |
+| **Plugin version** | — | Current installed version and pending update status. |
 
 - **Config file location**:
   - Windows: `%APPDATA%\obs-studio\plugin_config\gamecap\config.json`

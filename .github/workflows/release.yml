@@ -48,9 +48,11 @@ jobs:
       - name: Build uploader
         working-directory: client/uploader
         run: |
+          $line = Select-String -Path ..\plugin\src\obs\version.h -Pattern 'GAMECAP_VERSION "(.+)"'
+          $version = $line.Matches[0].Groups[1].Value
           go test ./...
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          go build -trimpath -ldflags "-s -w" -o dist/gamecap-uploader.exe .
+          go build -trimpath -ldflags "-s -w -X main.version=$version" -o dist/gamecap-uploader.exe .
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Package
         run: client\plugin\scripts\package.ps1

@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const version = "0.3.0"
+var version = "0.3.0"
 
 func openLog(dataDir string) io.Writer {
 	path := filepath.Join(dataDir, "uploader.log")
@@ -96,13 +96,33 @@ func main() {
 	defer cancel()
 
 	u := NewUploader(cfg, logger)
+	var updater *Updater
+	var updaterCancel context.CancelFunc
+	updaterDone := make(chan struct{})
+	if !*once {
+		updater = NewUpdater(cfg.DataDir, cfg.AutoUpdateEnabled(), logger)
+		u.UpdateStatus = updater.Status
+		var updaterCtx context.Context
+		updaterCtx, updaterCancel = context.WithCancel(ctx)
+		go func() {
+			defer close(updaterDone)
+			updater.Run(updaterCtx)
+		}()
+	} else {
+		close(updaterDone)
+	}
+
 	delay := 2 * time.Second
 	var parentGoneSince time.Time
+	parentExited := false
 	for {
 		// The settings file may be edited while we run.
 		configAt := modTime(*configPath)
 		if fresh, err := LoadConfig(*configPath); err == nil {
 			u.SetConfig(fresh)
+			if updater != nil {
+				updater.SetEnabled(fresh.AutoUpdateEnabled())
+			}
 		}
 
 		st := u.RunOnce(ctx)
@@ -111,6 +131,7 @@ func main() {
 		}
 
 		if *parentPID != 0 && !processAlive(*parentPID) {
+			parentExited = true
 			if parentGoneSince.IsZero() {
 				parentGoneSince = time.Now()
 			}
@@ -132,6 +153,16 @@ func main() {
 		// errors has become: the user may just have corrected the token.
 		if waitForChange(ctx, delay, *configPath, configAt) {
 			delay = 2 * time.Second
+		}
+	}
+
+	if updaterCancel != nil {
+		updaterCancel()
+		<-updaterDone
+	}
+	if updater != nil && parentExited && u.Cfg.AutoUpdateEnabled() {
+		if err := updater.ApplyStaged(); err != nil {
+			logger.Printf("auto-update: apply failed: %v", err)
 		}
 	}
 	logger.Printf("gamecap-uploader exiting")

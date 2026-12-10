@@ -110,6 +110,7 @@ Config load_config()
 	ensure_bool("game_audio_only", cfg.game_audio_only);
 	ensure_string("video_codec", cfg.video_codec.c_str());
 	ensure_int("record_height", cfg.record_height);
+	ensure_bool("auto_update", cfg.auto_update);
 	ensure_string("target_exes", "");
 	const char *client_id = obs_data_get_string(data, "client_id");
 	if (!client_id || !*client_id) {
@@ -130,6 +131,7 @@ Config load_config()
 	cfg.game_audio_only = obs_data_get_bool(data, "game_audio_only");
 	cfg.video_codec = obs_data_get_string(data, "video_codec");
 	cfg.record_height = clamp_record_height((int)obs_data_get_int(data, "record_height"));
+	cfg.auto_update = obs_data_get_bool(data, "auto_update");
 	cfg.client_id = obs_data_get_string(data, "client_id");
 
 	// Semicolon separated, e.g. "game.exe;launcher.exe".
@@ -197,6 +199,7 @@ long long save_config(const Config &cfg)
 	obs_data_set_bool(data, "game_audio_only", cfg.game_audio_only);
 	obs_data_set_string(data, "video_codec", cfg.video_codec == "keep" ? "keep" : "hevc");
 	obs_data_set_int(data, "record_height", clamp_record_height(cfg.record_height));
+	obs_data_set_bool(data, "auto_update", cfg.auto_update);
 	// The time, so that no two saves share a stamp.
 	const long long stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
 					std::chrono::system_clock::now().time_since_epoch())
