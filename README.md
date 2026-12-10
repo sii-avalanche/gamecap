@@ -105,7 +105,7 @@ cd server
 uv run gamecap-server --data /srv/gamecap --port 8080
 ```
 
-收到完整的会话后自动校验，并导出成 Lumine2-data 的布局（一个 MP4 加两个事件文件）。存储布局、导出与原数据集的差异、查询接口都在 [server/README.md](server/README.md) 里。
+录制还在进行时，每收到一段就把已到达的部分导出成可以播放的形式；收到完整的会话后自动校验，并导出成 Lumine2-data 的布局（一个 MP4 加两个事件文件）。多台机器可以同时上传。存储布局、导出与原数据集的差异、查询接口都在 [server/README.md](server/README.md) 里。
 
 **目前没有鉴权**，只应在可信网络里使用。
 

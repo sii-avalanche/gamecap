@@ -82,7 +82,7 @@ server 核对每个文件的大小和 SHA-256：
 
 ### 只读接口
 
-- `GET /sessions`：所有会话的摘要（状态、游戏、段数、帧数、大小、校验结果、结尾帧数差 `tail_diff`、是否已导出）。
+- `GET /sessions`：所有会话的摘要（状态、游戏、段数、帧数、大小、校验结果、结尾帧数差 `tail_diff`、已可播放的段数 `partial_segments`、是否已导出），以及后台任务的排队情况 `jobs`。
 - `GET /sessions/{sid}`：单个会话的摘要和完整状态，包括校验报告和导出文件的位置。
 - `GET /healthz`（不带 `/api/v1` 前缀）：存活检查。
 

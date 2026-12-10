@@ -13,6 +13,7 @@ from pathlib import Path
 import uvicorn
 
 from .app import create_app
+from .jobs import default_workers
 
 
 def main() -> int:
@@ -22,11 +23,34 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--export-dir", type=Path, help="where Lumine2-format exports go (default: <data>/exports/lumine)")
     ap.add_argument("--no-export", action="store_true", help="store and check sessions only, do not convert them")
+    ap.add_argument(
+        "--no-partial-export",
+        action="store_true",
+        help="export a session only when it is complete, not segment by segment while it arrives",
+    )
+    ap.add_argument(
+        "--workers",
+        type=int,
+        default=default_workers(),
+        help="sessions whose newly arrived segments are exported at the same time (default: %(default)s)",
+    )
+    ap.add_argument(
+        "--finish-workers",
+        type=int,
+        default=1,
+        help="complete sessions that are checked and joined into one file at the same time (default: %(default)s)",
+    )
     args = ap.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     export_dir = None if args.no_export else (args.export_dir or args.data / "exports" / "lumine")
-    app = create_app(args.data, export_dir)
+    app = create_app(
+        args.data,
+        export_dir,
+        workers=args.workers,
+        finish_workers=args.finish_workers,
+        partial=not args.no_partial_export,
+    )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
 

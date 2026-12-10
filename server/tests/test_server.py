@@ -2,14 +2,20 @@
 
 import hashlib
 import json
+import struct
+import threading
+import time
 from pathlib import Path
 
+import av
 import pytest
 from fastapi.testclient import TestClient
 
 from gamecap import reader as gr
 from gamecap.server.app import create_app
-from gamecap.server.storage import safe_video_name
+from gamecap.server.jobs import Jobs
+from gamecap.server.storage import Storage, safe_video_name
+from gamecap.server.worker import SubprocessRunner, WorkerError
 
 from conftest import SessionBuilder
 
@@ -22,6 +28,11 @@ def server(tmp_path):
     with TestClient(app) as client:
         client.headers.update(HEADERS)
         yield client, app, tmp_path / "data"
+
+
+def nothing_waiting(jobs) -> bool:
+    stats = jobs.stats()
+    return not any(stats["waiting"].values()) and not any(stats["running"].values())
 
 
 def digest(path: Path) -> dict:
@@ -138,15 +149,16 @@ def test_restart_finishes_an_interrupted_export(server, session, monkeypatch):
 
     # Nothing is left to do after that, and sessions still uploading are left alone.
     restarted.state.jobs.enqueue_unfinished()
-    assert restarted.state.jobs._queue.empty()
+    assert nothing_waiting(restarted.state.jobs)
 
 
 def test_restart_leaves_unfinished_uploads_alone(server, session):
     client, app, _data = server
     client.put(f"/api/v1/sessions/{session.sid}/meta", content=(session.dir / "meta.json").read_bytes())
     assert upload_segment(client, session, 0).status_code == 204
+    app.state.jobs.run_pending()  # the segment's own export
     app.state.jobs.enqueue_unfinished()
-    assert app.state.jobs._queue.empty()
+    assert nothing_waiting(app.state.jobs)
 
 
 def test_resume_and_offset_conflict(server, session):
@@ -285,3 +297,243 @@ def test_video_names_from_clients_cannot_escape(server, session):
     assert client.post(f"/api/v1/sessions/{sid}/segments/0/complete", json=body).status_code == 204
     assert (data / "sessions" / sid / "escape.mkv").exists()
     assert not (data.parent / "escape.mkv").exists()
+
+
+# -- exporting while the session is still arriving -----------------------------
+
+
+def playlist_frames(playlist: Path) -> list[float]:
+    """Display times of every video frame a player gets from the playlist."""
+    with av.open(str(playlist)) as c:
+        v = c.streams.video[0]
+        return sorted(float(p.pts * p.time_base) for p in c.demux(v) if p.size)
+
+
+def first_decode_time(part: Path, timescale: int) -> float:
+    """Where the part says its video starts on the session's timeline."""
+    data = part.read_bytes()
+    at = data.index(b"tfdt")
+    version = data[at + 4]
+    return struct.unpack_from(">Q" if version else ">I", data, at + 8)[0] / timescale
+
+
+def test_each_sealed_segment_extends_the_partial_export(server, session):
+    client, app, data = server
+    sid = session.sid
+    folder = data / "exports" / "lumine" / "testgame"
+    playlist = folder / f"{sid}.m3u8"
+    events = folder / f"{sid}.macroEvents.jsonl"
+    client.put(f"/api/v1/sessions/{sid}/meta", content=(session.dir / "meta.json").read_bytes())
+
+    # First segment: one part, already a complete video of what has arrived.
+    assert upload_segment(client, session, 0).status_code == 204
+    app.state.jobs.run_pending()
+    assert client.get(f"/api/v1/sessions/{sid}").json()["partial_segments"] == 1
+    text = playlist.read_text()
+    assert text.count("#EXTINF") == 1 and text.rstrip().endswith("#EXT-X-ENDLIST")
+    times = playlist_frames(playlist)
+    assert len(times) == 90
+    first_part = folder / f"{sid}.parts" / "00000.m4s"
+    before = (first_part.stat().st_mtime_ns, first_part.read_bytes())
+    lines_before = events.read_text().splitlines()
+    assert lines_before and json.loads(lines_before[-1])["time"] < 90 * 1000 / 60
+
+    # Second segment: the same video made longer; the first part is not touched.
+    assert upload_segment(client, session, 1).status_code == 204
+    app.state.jobs.run_pending()
+    assert client.get(f"/api/v1/sessions/{sid}").json()["partial_segments"] == 2
+    assert playlist.read_text().count("#EXTINF") == 2
+    times = playlist_frames(playlist)
+    assert len(times) == 150
+    assert all(abs((b - a) * 60 - 1) < 1e-6 for a, b in zip(times, times[1:]))
+    assert (first_part.stat().st_mtime_ns, first_part.read_bytes()) == before
+    # The second part starts where the first one ends, to the frame.
+    assert first_decode_time(folder / f"{sid}.parts" / "00001.m4s", 60 * 256) == 90 / 60
+    with av.open(str(playlist)) as c:
+        assert sum(1 for _ in c.decode(video=0)) == 150
+    lines = events.read_text().splitlines()
+    assert lines[: len(lines_before)] == lines_before and len(lines) > len(lines_before)
+    assert not list(folder.rglob("*.tmp"))
+
+    # Complete: the single file replaces the playlist and its parts.
+    manifest = json.loads((session.dir / "manifest.json").read_text())
+    r = client.post(f"/api/v1/sessions/{sid}/complete", json={"manifest": manifest, "aborted": False, "segments": [0, 1]})
+    assert r.status_code == 204
+    app.state.jobs.run_pending()
+    detail = client.get(f"/api/v1/sessions/{sid}").json()
+    assert detail["exported"] is True and detail["validation_ok"] is True and detail["partial_segments"] == 0
+    assert (folder / f"{sid}.mp4").exists() and events.exists()
+    assert not playlist.exists() and not (folder / f"{sid}.parts").exists()
+    assert events.read_text().splitlines() == lines  # the same events, now final
+
+
+def test_partial_export_can_be_turned_off(tmp_path, session):
+    app = create_app(tmp_path / "data", tmp_path / "data" / "exports" / "lumine", background_jobs=False, partial=False)
+    with TestClient(app) as client:
+        client.headers.update(HEADERS)
+        client.put(f"/api/v1/sessions/{session.sid}/meta", content=(session.dir / "meta.json").read_bytes())
+        assert upload_segment(client, session, 0).status_code == 204
+        app.state.jobs.run_pending()
+        assert not (tmp_path / "data" / "exports").exists()
+
+
+def test_a_segment_that_cannot_be_exported_stops_the_partial_export_there(server, session):
+    client, app, data = server
+    sid = session.sid
+    client.put(f"/api/v1/sessions/{sid}/meta", content=(session.dir / "meta.json").read_bytes())
+    assert upload_segment(client, session, 0, kinds=("frames", "events")).status_code == 204  # no video
+    assert upload_segment(client, session, 1).status_code == 204
+    app.state.jobs.run_pending()
+    partial = client.get(f"/api/v1/sessions/{sid}").json()["detail"]["partial"]
+    assert partial["parts"] == [] and list(partial["failed"]) == ["0"]
+    assert not list((data / "exports").rglob("*.m3u8"))
+    # It is not tried again and again.
+    app.state.jobs.enqueue_unfinished()
+    assert nothing_waiting(app.state.jobs)
+
+
+def test_restart_catches_up_on_segments_that_arrived_before_it(server, session):
+    client, app, data = server
+    sid = session.sid
+    client.put(f"/api/v1/sessions/{sid}/meta", content=(session.dir / "meta.json").read_bytes())
+    assert upload_segment(client, session, 0).status_code == 204
+    assert upload_segment(client, session, 1).status_code == 204
+    # Stopped before any of it was exported.
+    restarted = create_app(data, data / "exports" / "lumine", background_jobs=False)
+    restarted.state.jobs.enqueue_unfinished()
+    restarted.state.jobs.run_pending()
+    assert client.get(f"/api/v1/sessions/{sid}").json()["partial_segments"] == 2
+    restarted.state.jobs.enqueue_unfinished()
+    assert nothing_waiting(restarted.state.jobs)
+
+
+def test_exports_are_named_by_the_server_not_by_the_uploaded_meta(server, session):
+    client, app, data = server
+    sid = session.sid
+    meta = json.loads((session.dir / "meta.json").read_text())
+    meta["session_id"] = "../../escaped"
+    client.put(f"/api/v1/sessions/{sid}/meta", content=json.dumps(meta).encode())
+    for index in range(2):
+        assert upload_segment(client, session, index).status_code == 204
+    app.state.jobs.run_pending()
+    folder = data / "exports" / "lumine" / "testgame"
+    assert (folder / f"{sid}.m3u8").exists()
+    manifest = json.loads((session.dir / "manifest.json").read_text())
+    client.post(f"/api/v1/sessions/{sid}/complete", json={"manifest": manifest, "aborted": False, "segments": [0, 1]})
+    app.state.jobs.run_pending()
+    assert (folder / f"{sid}.mp4").exists()
+    assert not list(data.parent.rglob("escaped*"))
+
+
+# -- running the work ------------------------------------------------------------
+
+
+class RecordingRunner:
+    """Stands in for the real work and notes what ran when."""
+
+    def __init__(self, seconds=0.05):
+        self.seconds = seconds
+        self.lock = threading.Lock()
+        self.active: dict[str, int] = {}
+        self.peak_per_session: dict[str, int] = {}
+        self.peak = {"advance": 0, "finish": 0}
+        self.now = {"advance": 0, "finish": 0}
+        self.calls: list[tuple[str, str]] = []
+
+    def run(self, name, timeout=None, **arguments):
+        sid = Path(arguments["session_dir"]).name
+        lane = "advance" if name == "advance" else "finish"
+        with self.lock:
+            self.calls.append((name, sid))
+            self.active[sid] = self.active.get(sid, 0) + 1
+            self.peak_per_session[sid] = max(self.peak_per_session.get(sid, 0), self.active[sid])
+            self.now[lane] += 1
+            self.peak[lane] = max(self.peak[lane], self.now[lane])
+        time.sleep(self.seconds)
+        with self.lock:
+            self.active[sid] -= 1
+            self.now[lane] -= 1
+        if name == "advance":
+            parts = (arguments["previous"] or {}).get("parts") or []
+            return {"parts": parts + [{"index": len(parts)}], "failed": {}}
+        if name == "validate":
+            return {"errors": [], "notes": [], "tail_diff": 0}
+        return {"video": "/nowhere/x.mp4", "macro_events": "", "cursor_events": "", "frames": 0, "duration_s": 0, "notes": []}
+
+
+def wait_until(condition, seconds=10.0):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_sessions_are_worked_on_in_parallel_and_each_in_order(tmp_path):
+    storage = Storage(tmp_path / "data")
+    sids = [f"s{i}" for i in range(6)]
+    for sid in sids:
+        storage.put_meta(sid, "client-a", b"{}")
+    runner = RecordingRunner()
+    jobs = Jobs(storage, tmp_path / "exports", runner=runner, workers=3, finish_workers=1)
+    jobs.start()
+    try:
+        for _ in range(3):  # three segments each, arriving faster than they are exported
+            for sid in sids:
+                jobs.segment_sealed(sid)
+        assert wait_until(lambda: nothing_waiting(jobs))
+        # Several sessions at once, never more than the workers there are ...
+        assert 2 <= runner.peak["advance"] <= 3
+        # ... and never two pieces of work on one session.
+        assert set(runner.peak_per_session.values()) == {1}
+        # Segments that piled up were taken in one go, not one run each.
+        assert all(1 <= sum(1 for name, s in runner.calls if s == sid) <= 3 for sid in sids)
+
+        for sid in sids:
+            storage.update_state(sid, status="complete")
+            jobs.session_complete(sid)
+        assert wait_until(lambda: nothing_waiting(jobs))
+        assert runner.peak["finish"] == 1  # one at a time, as configured
+        assert all(storage.load_state(sid)["validation"]["ok"] for sid in sids)
+    finally:
+        jobs.stop()
+
+
+def test_finishing_does_not_hold_up_segments_of_other_sessions(tmp_path):
+    storage = Storage(tmp_path / "data")
+    for sid in ("long", "live"):
+        storage.put_meta(sid, "client-a", b"{}")
+    storage.update_state("long", status="complete")
+
+    class Slow(RecordingRunner):
+        def run(self, name, timeout=None, **arguments):
+            self.seconds = 1.0 if name == "validate" else 0.01
+            return super().run(name, timeout, **arguments)
+
+    runner = Slow()
+    jobs = Jobs(storage, tmp_path / "exports", runner=runner, workers=1, finish_workers=1)
+    jobs.start()
+    try:
+        jobs.session_complete("long")
+        assert wait_until(lambda: jobs.stats()["running"]["finish"] == 1)
+        jobs.segment_sealed("live")
+        # The live session's segment is exported while the long one is still being checked.
+        assert wait_until(lambda: "partial" in storage.load_state("live"), seconds=0.8)
+        assert jobs.stats()["running"]["finish"] == 1
+    finally:
+        jobs.stop()
+
+
+def test_work_runs_in_a_process_of_its_own(session, tmp_path):
+    runner = SubprocessRunner()
+    report = runner.run("validate", session_dir=str(session.dir), require_manifest=True)
+    assert report == {"errors": [], "notes": report["notes"], "tail_diff": 0} and report["notes"]
+
+    partial = runner.run("advance", session_dir=str(session.dir), out_dir=str(tmp_path / "out"), previous=None)
+    assert [p["frames"] for p in partial["parts"]] == [90, 60]
+    assert len(playlist_frames(Path(partial["playlist"]))) == 150
+
+    # A process that dies takes nothing else with it; the caller is told why.
+    with pytest.raises(WorkerError, match="validate failed"):
+        runner.run("validate", session_dir=str(tmp_path / "missing"), require_manifest=True)

@@ -195,8 +195,9 @@ class Storage:
                 raise Conflict("segment already sealed")
             self._partial(sid, index, kind).unlink(missing_ok=True)
 
-    def complete_segment(self, sid: str, client_id: str, index: int, segment: dict, files: dict) -> None:
-        """Checks the uploaded files against their digests and seals the segment."""
+    def complete_segment(self, sid: str, client_id: str, index: int, segment: dict, files: dict) -> bool:
+        """Checks the uploaded files against their digests and seals the
+        segment. Returns False when it was sealed already."""
         self._check_segment(index)
         if not isinstance(segment, dict) or not isinstance(files, dict):
             raise StorageError("malformed request")
@@ -215,7 +216,7 @@ class Storage:
                     existing["files"].get(k, {}).get("sha256") == v.get("sha256") for k, v in files.items()
                 ) and set(existing["files"]) == set(files)
                 if same:
-                    return  # repeated request for a segment we already hold
+                    return False  # repeated request for a segment we already hold
                 raise Conflict("segment already sealed with different content")
 
             mismatch = []
@@ -262,6 +263,7 @@ class Storage:
 
             state["segments"][str(index)] = seal
             self._save_state(sid, state)
+            return True
 
     def complete_session(self, sid: str, client_id: str, manifest, aborted: bool, segments: list) -> bool:
         """Marks the session finished. Returns False when it already was."""
@@ -335,5 +337,8 @@ class Storage:
             "completed_at": state.get("completed_at"),
             "validation_ok": (state.get("validation") or {}).get("ok"),
             "tail_diff": (state.get("validation") or {}).get("tail_diff", 0),
+            # Segments that can already be played through the session's
+            # playlist while it is still arriving.
+            "partial_segments": len((state.get("partial") or {}).get("parts") or []),
             "exported": bool((state.get("export") or {}).get("video")),
         }

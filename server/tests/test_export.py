@@ -3,7 +3,9 @@ import json
 import av
 import pytest
 
-from gamecap import export_lumine, verify
+from fractions import Fraction
+
+from gamecap import export_lumine, export_partial, verify
 from gamecap import reader as gr
 
 from conftest import FPS, SessionBuilder
@@ -191,3 +193,67 @@ def test_difference_in_an_earlier_segment_is_an_error(session: SessionBuilder):
     (session.dir / "seg_00000.json").write_text(json.dumps(info), encoding="utf-8")
     assert any("segment 0: video has 90 frames, frame log has 89" in e for e in verify.verify(session.dir).errors)
 
+
+
+def test_audio_goes_to_the_segment_its_middle_lies_in():
+    tb = Fraction(1, 48000)
+    start, end = Fraction(5), Fraction(10)
+    inside = lambda pts: export_lumine.audio_in_segment(pts, 1024, tb, start, end)  # noqa: E731
+    assert not inside(5 * 48000 - 600)  # mostly before the segment: the previous one's
+    assert inside(5 * 48000 - 500)  # mostly inside
+    assert inside(10 * 48000 - 600)
+    assert not inside(10 * 48000 - 500)  # mostly after: the next one's
+    assert export_lumine.audio_in_segment(99 * 48000, 1024, tb, start, None)  # the last segment has no end
+
+
+def test_partial_export_segment_by_segment(session: SessionBuilder, tmp_path):
+    """The library call the server makes each time a segment has arrived."""
+    out = tmp_path / "out"
+    second = session.dir / "seg_00001.json"
+    held_back = second.read_text()
+    second.unlink()  # only the first segment is there yet
+
+    state = export_partial.advance(session.dir, out)
+    assert [p["frames"] for p in state["parts"]] == [90] and state["failed"] == {}
+    playlist = out / "testgame" / f"{session.sid}.m3u8"
+    assert state["playlist"] == str(playlist) and state["segments"] == 1 and state["frames"] == 90
+    assert abs(state["duration_s"] - 1.5) < 1e-9
+
+    # Nothing new: nothing is rewritten.
+    stamp = playlist.stat().st_mtime_ns
+    assert export_partial.advance(session.dir, out, state)["parts"] == state["parts"]
+    assert playlist.stat().st_mtime_ns == stamp
+
+    second.write_text(held_back)
+    state = export_partial.advance(session.dir, out, state)
+    assert [p["frames"] for p in state["parts"]] == [90, 60]
+    assert state["parts"][0]["init"] == state["parts"][1]["init"]  # one header for the whole session
+    text = playlist.read_text()
+    assert text.count("#EXT-X-MAP") == 1 and "#EXTINF:1.500000," in text and "#EXTINF:1.000000," in text
+    assert f"{session.sid}.parts/00001.m4s" in text
+
+    # The events are those of the finished export.
+    final = export_lumine.export_session(session.dir, tmp_path / "final")
+    assert (out / "testgame" / f"{session.sid}.macroEvents.jsonl").read_text() == final.macro_events.read_text()
+    assert (out / "testgame" / f"{session.sid}.mouseMoveToMacroEvents.jsonl").read_text() == final.cursor_events.read_text()
+
+
+def test_partial_export_follows_the_game_to_its_folder(session: SessionBuilder, tmp_path):
+    out = tmp_path / "out"
+    second = session.dir / "seg_00001.json"
+    held_back = second.read_text()
+    second.unlink()
+    # The first segment arrives before the game is known.
+    state = export_partial.advance(session.dir, out, game="unknown")
+    assert (out / "unknown" / f"{session.sid}.m3u8").exists()
+
+    second.write_text(held_back)
+    state = export_partial.advance(session.dir, out, state)
+    folder = out / "testgame"
+    assert state["folder"] == str(folder) and len(state["parts"]) == 2
+    assert sorted(p.name for p in folder.iterdir()) == sorted(
+        f"{session.sid}{suffix}" for suffix in (".m3u8", ".parts", ".macroEvents.jsonl", ".mouseMoveToMacroEvents.jsonl")
+    )
+    assert not list((out / "unknown").iterdir())
+    with av.open(str(folder / f"{session.sid}.m3u8")) as c:
+        assert sum(1 for p in c.demux(c.streams.video[0]) if p.size) == 150

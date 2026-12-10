@@ -1,114 +1,272 @@
-"""Work done after a session has been fully received: the cross-file
-consistency check and the Lumine2-format export."""
+"""What the server does with a session's files besides storing them.
+
+While a session is being received, every segment that is sealed brings its
+partial export up to date ("advance"). When the session is complete it is
+checked as a whole and exported as one file ("finish").
+
+Several sessions are worked on at once, one piece of work per session at a
+time, so a session's own work stays in order. The two kinds of work have
+their own workers: advancing is quick and happens once a minute per
+recording, finishing a long recording takes a while, and a few of those
+ending together must not hold up everyone else's segments.
+"""
 
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
-from .. import export_lumine, verify
+from .. import export_partial
 from .storage import Storage
+from .worker import InProcessRunner, SubprocessRunner, WorkerError
 
 log = logging.getLogger("gamecap.server")
 
+ADVANCE, FINISH = "advance", "finish"
+# Generous limits: they only exist so that a stuck process cannot hold a
+# worker for ever.
+TIMEOUT_S = {ADVANCE: 30 * 60, FINISH: 6 * 3600}
+
+
+def default_workers() -> int:
+    return max(1, min(4, os.cpu_count() or 1))
+
+
+@dataclass
+class _Session:
+    want_advance: bool = False
+    want_finish: bool = False
+    queued: bool = False
+    running: str | None = None
+
 
 class Jobs:
-    def __init__(self, storage: Storage, export_dir: Path | None):
+    def __init__(
+        self,
+        storage: Storage,
+        export_dir: Path | None,
+        *,
+        runner=None,
+        workers: int | None = None,
+        finish_workers: int = 1,
+        partial: bool = True,
+    ):
         self.storage = storage
         self.export_dir = export_dir
-        self._queue: queue.Queue[str | None] = queue.Queue()
-        self._thread: threading.Thread | None = None
+        self.partial = partial and export_dir is not None
+        self.runner = runner or SubprocessRunner()
+        self._workers = {ADVANCE: workers or default_workers(), FINISH: max(1, finish_workers)}
+        self._ready: dict[str, queue.Queue[str | None]] = {ADVANCE: queue.Queue(), FINISH: queue.Queue()}
+        self._sessions: dict[str, _Session] = {}
+        self._lock = threading.Lock()
+        self._threads: list[threading.Thread] = []
+
+    # -- what the server asks for ---------------------------------------------
+
+    def segment_sealed(self, sid: str) -> None:
+        if self.partial:
+            self._want(sid, ADVANCE)
+
+    def session_complete(self, sid: str) -> None:
+        self._want(sid, FINISH)
 
     def enqueue_unfinished(self) -> None:
-        """Queues every received session whose check or export has not run,
-        e.g. because the server was stopped in between."""
+        """Queues whatever a stopped server left undone."""
         for state in self.storage.list_sessions():
+            sid = state["session_id"]
             if state["status"] == "receiving":
-                continue
-            if "validation" not in state or (self.export_dir is not None and "export" not in state):
-                self.enqueue(state["session_id"])
+                # Segments are exported in order: there is something to do
+                # when the next one has arrived and has not failed before.
+                partial = state.get("partial") or {}
+                following = str(len(partial.get("parts") or []))
+                if self.partial and following in state["segments"] and following not in (partial.get("failed") or {}):
+                    self._want(sid, ADVANCE)
+            elif "validation" not in state or (self.export_dir is not None and "export" not in state):
+                self._want(sid, FINISH)
 
     def start(self) -> None:
         self.enqueue_unfinished()
-        self._thread = threading.Thread(target=self._run, name="gamecap-jobs", daemon=True)
-        self._thread.start()
+        for kind, count in self._workers.items():
+            for n in range(count):
+                thread = threading.Thread(target=self._work, args=(kind,), name=f"gamecap-{kind}-{n}", daemon=True)
+                thread.start()
+                self._threads.append(thread)
 
     def stop(self) -> None:
-        if self._thread:
-            self._queue.put(None)
-            self._thread.join(timeout=30)
-            self._thread = None
+        for kind, count in self._workers.items():
+            for _ in range(count):
+                self._ready[kind].put(None)
+        for thread in self._threads:
+            thread.join(timeout=30)
+        self._threads = []
 
-    def enqueue(self, sid: str) -> None:
-        self._queue.put(sid)
-
-    def _run(self) -> None:
-        while True:
-            sid = self._queue.get()
-            if sid is None:
-                return
-            self.process(sid)
+    def stats(self) -> dict:
+        """How much work is waiting and running, by kind."""
+        with self._lock:
+            sessions = list(self._sessions.values())
+        return {
+            "waiting": {
+                ADVANCE: sum(1 for s in sessions if s.want_advance and not s.want_finish),
+                FINISH: sum(1 for s in sessions if s.want_finish),
+            },
+            "running": {kind: sum(1 for s in sessions if s.running == kind) for kind in (ADVANCE, FINISH)},
+            "workers": dict(self._workers),
+        }
 
     def run_pending(self) -> None:
-        """Processes everything queued, in the calling thread (tests)."""
+        """Does everything queued, in the calling thread (tests)."""
         while True:
-            try:
-                sid = self._queue.get_nowait()
-            except queue.Empty:
+            for kind in (ADVANCE, FINISH):
+                try:
+                    sid = self._ready[kind].get_nowait()
+                except queue.Empty:
+                    continue
+                if sid is not None:
+                    self._serve(sid, kind)
+                break
+            else:
                 return
-            if sid is not None:
-                self.process(sid)
 
-    def process(self, sid: str) -> None:
+    # -- scheduling -------------------------------------------------------------
+
+    @staticmethod
+    def _next(session: _Session) -> str | None:
+        # Finishing replaces the partial export, so there is no point in
+        # advancing it first.
+        if session.want_finish:
+            return FINISH
+        return ADVANCE if session.want_advance else None
+
+    def _want(self, sid: str, kind: str) -> None:
+        with self._lock:
+            session = self._sessions.setdefault(sid, _Session())
+            if kind == FINISH:
+                session.want_finish = True
+            else:
+                session.want_advance = True
+            self._enqueue(sid, session)
+
+    def _enqueue(self, sid: str, session: _Session) -> None:
+        """Hands the session to a worker of the right kind. Caller holds the lock."""
+        if session.queued or session.running:
+            return
+        kind = self._next(session)
+        if kind is None:
+            self._sessions.pop(sid, None)
+            return
+        session.queued = True
+        self._ready[kind].put(sid)
+
+    def _work(self, kind: str) -> None:
+        while True:
+            sid = self._ready[kind].get()
+            if sid is None:
+                return
+            self._serve(sid, kind)
+
+    def _serve(self, sid: str, kind: str) -> None:
+        with self._lock:
+            session = self._sessions.get(sid)
+            if session is None:
+                return
+            session.queued = False
+            # What the session needs may have changed while it waited.
+            if self._next(session) != kind:
+                self._enqueue(sid, session)
+                return
+            session.want_advance = False
+            if kind == FINISH:
+                session.want_finish = False
+            session.running = kind
+        try:
+            (self._finish if kind == FINISH else self._advance)(sid)
+        except Exception:  # one session's trouble must not stop the worker
+            log.exception("session %s: %s failed unexpectedly", sid, kind)
+        finally:
+            with self._lock:
+                session.running = None
+                self._enqueue(sid, session)
+
+    # -- the work -----------------------------------------------------------------
+
+    def _advance(self, sid: str) -> None:
+        directory = self.storage.session_dir(sid)
+        state = self.storage.load_state(sid)
+        if state["status"] != "receiving":
+            return  # finished meanwhile; the whole export takes over
+        try:
+            partial = self.runner.run(
+                ADVANCE,
+                timeout=TIMEOUT_S[ADVANCE],
+                session_dir=str(directory),
+                out_dir=str(self.export_dir),
+                previous=state.get("partial"),
+            )
+        except WorkerError as err:
+            log.warning("session %s: partial export failed: %s", sid, err)
+            partial = dict(state.get("partial") or {}, error=str(err), updated_at=time.time())
+        self.storage.update_state(sid, partial=partial)
+        if partial.get("failed"):
+            log.warning("session %s: partial export stopped: %s", sid, partial["failed"])
+        log.info("session %s: partial export has %d segment(s)", sid, len(partial.get("parts") or []))
+
+    def _finish(self, sid: str) -> None:
         """Runs whichever of the two steps the session still lacks."""
         directory = self.storage.session_dir(sid)
-        try:
-            state = self.storage.load_state(sid)
-        except Exception:
-            log.exception("session %s: cannot read its state", sid)
-            return
+        state = self.storage.load_state(sid)
         if "validation" not in state:
             self._validate(sid, directory, state)
         if self.export_dir is not None and "export" not in state:
-            self._export(sid, directory)
+            self._export(sid, directory, state)
 
     def _validate(self, sid: str, directory: Path, state: dict) -> None:
         try:
-            aborted = state["status"] == "aborted"
-            report = verify.verify(directory, require_manifest=not aborted)
+            report = self.runner.run(
+                "validate",
+                timeout=TIMEOUT_S[FINISH],
+                session_dir=str(directory),
+                require_manifest=state["status"] != "aborted",
+            )
             flags = [f"segment {i}: {flag}" for i, seal in sorted(state["segments"].items()) for flag in seal["flags"]]
             validation = {
-                "ok": not report.errors and not flags,
-                "errors": report.errors + flags,
-                "notes": report.notes,
+                "ok": not report["errors"] and not flags,
+                "errors": report["errors"] + flags,
+                "notes": report["notes"],
                 # Video frames minus frame records at the end of the
                 # recording; not an error, but worth telling apart.
-                "tail_diff": report.tail_diff,
+                "tail_diff": report["tail_diff"],
                 "checked_at": time.time(),
             }
         except Exception as err:  # a broken upload must not stop the queue
-            log.exception("session %s: validation crashed", sid)
+            log.warning("session %s: validation crashed: %s", sid, err)
             validation = {"ok": False, "errors": [f"validation crashed: {err}"], "notes": [], "checked_at": time.time()}
         self.storage.update_state(sid, validation=validation)
         log.info("session %s: validation %s", sid, "ok" if validation["ok"] else f"FAILED {validation['errors']}")
 
-    def _export(self, sid: str, directory: Path) -> None:
+    def _export(self, sid: str, directory: Path, state: dict) -> None:
         try:
-            result = export_lumine.export_session(directory, self.export_dir)
-            export = {
-                "video": str(result.video),
-                "macro_events": str(result.macro_events),
-                "cursor_events": str(result.cursor_events),
-                "frames": result.frames,
-                "duration_s": result.duration_s,
-                "notes": result.notes,
-                "exported_at": time.time(),
-            }
-            log.info("session %s: exported to %s", sid, result.video)
+            export = self.runner.run(
+                "export", timeout=TIMEOUT_S[FINISH], session_dir=str(directory), out_dir=str(self.export_dir)
+            )
+            export["exported_at"] = time.time()
+            log.info("session %s: exported to %s", sid, export["video"])
         except Exception as err:
-            log.exception("session %s: export failed", sid)
+            log.warning("session %s: export failed: %s", sid, err)
             export = {"error": str(err), "exported_at": time.time()}
-        self.storage.update_state(sid, export=export)
+        fields: dict = {"export": export}
+        partial = state.get("partial")
+        if partial and partial.get("folder") and "video" in export:
+            # The single file is there; the parts it replaces can go. The
+            # events were just written anew, unless the game's folder changed.
+            folder = Path(partial["folder"])
+            export_partial.remove_partial(folder, sid, keep_events=folder == Path(export["video"]).parent)
+            fields["partial"] = None
+        self.storage.update_state(sid, **fields)
+
+
+__all__ = ["Jobs", "InProcessRunner", "SubprocessRunner"]

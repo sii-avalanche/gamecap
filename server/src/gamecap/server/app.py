@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
-from .jobs import Jobs
+from .jobs import InProcessRunner, Jobs
 from .storage import Storage, StorageError
 
 MAX_CHUNK = 64 << 20
@@ -19,9 +19,26 @@ MAX_JSON = 16 << 20
 _CLIENT_RE = re.compile(r"[^0-9A-Za-z_.-]")
 
 
-def create_app(data_dir: Path, export_dir: Path | None, background_jobs: bool = True) -> FastAPI:
+def create_app(
+    data_dir: Path,
+    export_dir: Path | None,
+    background_jobs: bool = True,
+    *,
+    workers: int | None = None,
+    finish_workers: int = 1,
+    partial: bool = True,
+) -> FastAPI:
+    """background_jobs=False (tests): nothing runs until the caller asks
+    for it with app.state.jobs.run_pending(), and it runs in this process."""
     storage = Storage(Path(data_dir))
-    jobs = Jobs(storage, export_dir)
+    jobs = Jobs(
+        storage,
+        export_dir,
+        runner=None if background_jobs else InProcessRunner(),
+        workers=workers,
+        finish_workers=finish_workers,
+        partial=partial,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -93,9 +110,11 @@ def create_app(data_dir: Path, export_dir: Path | None, background_jobs: bool = 
     @app.post("/api/v1/sessions/{sid}/segments/{index}/complete", status_code=204)
     async def complete_segment(sid: str, index: int, request: Request):
         body = await read_json(request)
-        await run_in_threadpool(
+        sealed = await run_in_threadpool(
             storage.complete_segment, sid, client_id(request), index, body.get("segment"), body.get("files")
         )
+        if sealed:
+            jobs.segment_sealed(sid)
         return Response(status_code=204)
 
     @app.post("/api/v1/sessions/{sid}/complete", status_code=204)
@@ -108,13 +127,13 @@ def create_app(data_dir: Path, export_dir: Path | None, background_jobs: bool = 
             storage.complete_session, sid, client_id(request), body.get("manifest"), bool(body.get("aborted")), segments
         )
         if first:
-            jobs.enqueue(sid)
+            jobs.session_complete(sid)
         return Response(status_code=204)
 
     @app.get("/api/v1/sessions")
     async def list_sessions():
         states = await run_in_threadpool(storage.list_sessions)
-        return {"sessions": [storage.summary(s) for s in states]}
+        return {"sessions": [storage.summary(s) for s in states], "jobs": jobs.stats()}
 
     @app.get("/api/v1/sessions/{sid}")
     async def get_session(sid: str):
