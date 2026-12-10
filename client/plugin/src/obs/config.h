@@ -20,11 +20,17 @@ struct Config {
 	bool game_audio_only = true;
 	// "hevc": keep OBS's recording encoder on HEVC. "keep": leave it alone.
 	std::string video_codec = "hevc";
+	// Lines of the recorded picture; OBS's output resolution is set to
+	// match. 0: leave OBS's setting alone.
+	int record_height = 1080;
 	std::string client_id;
 
 	std::string config_path; // where this was loaded from
 	std::string sessions_dir() const;
 };
+
+// What record_height may be: 0, or a height between 240 and 4320.
+int clamp_record_height(int height);
 
 // Loads config.json, creating it (and any missing keys) with defaults.
 Config load_config();

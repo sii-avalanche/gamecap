@@ -37,6 +37,11 @@ void on_frontend_event(enum obs_frontend_event event, void *)
 	switch (event) {
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 		gamecap::platform::launch_uploader(gamecap::load_config());
+		gamecap::apply_resolution_policy(gamecap::load_config());
+		break;
+	case OBS_FRONTEND_EVENT_PROFILE_CHANGED:
+		// Each profile has its own canvas and output resolution.
+		gamecap::apply_resolution_policy(gamecap::load_config());
 		break;
 	case OBS_FRONTEND_EVENT_RECORDING_STARTING:
 		gamecap::recorder_on_recording_starting();

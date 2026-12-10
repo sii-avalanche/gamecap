@@ -28,6 +28,14 @@ std::string to_lower(std::string s)
 
 } // namespace
 
+// 0 leaves OBS alone; anything else is a height a picture can have.
+int clamp_record_height(int height)
+{
+	if (height <= 0)
+		return 0;
+	return height < 240 ? 240 : height > 4320 ? 4320 : height;
+}
+
 std::string config_dir()
 {
 	char *p = obs_module_config_path("");
@@ -89,6 +97,7 @@ Config load_config()
 	ensure_int("disk_quota_gb", cfg.disk_quota_gb);
 	ensure_bool("game_audio_only", cfg.game_audio_only);
 	ensure_string("video_codec", cfg.video_codec.c_str());
+	ensure_int("record_height", cfg.record_height);
 	ensure_string("target_exes", "");
 	const char *client_id = obs_data_get_string(data, "client_id");
 	if (!client_id || !*client_id) {
@@ -106,6 +115,7 @@ Config load_config()
 	cfg.disk_quota_gb = (int)obs_data_get_int(data, "disk_quota_gb");
 	cfg.game_audio_only = obs_data_get_bool(data, "game_audio_only");
 	cfg.video_codec = obs_data_get_string(data, "video_codec");
+	cfg.record_height = clamp_record_height((int)obs_data_get_int(data, "record_height"));
 	cfg.client_id = obs_data_get_string(data, "client_id");
 
 	// Semicolon separated, e.g. "game.exe;launcher.exe".
@@ -170,6 +180,7 @@ void save_config(const Config &cfg)
 	obs_data_set_int(data, "disk_quota_gb", cfg.disk_quota_gb);
 	obs_data_set_bool(data, "game_audio_only", cfg.game_audio_only);
 	obs_data_set_string(data, "video_codec", cfg.video_codec == "keep" ? "keep" : "hevc");
+	obs_data_set_int(data, "record_height", clamp_record_height(cfg.record_height));
 
 	obs_data_save_json_pretty_safe(data, path.c_str(), "tmp", "bak");
 	obs_data_release(data);

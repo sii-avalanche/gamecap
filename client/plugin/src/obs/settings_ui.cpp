@@ -54,6 +54,7 @@ void config_to_settings(const Config &cfg, obs_data_t *settings)
 	obs_data_set_int(settings, "disk_quota_gb", cfg.disk_quota_gb);
 	obs_data_set_bool(settings, "game_audio_only", cfg.game_audio_only);
 	obs_data_set_string(settings, "video_codec", cfg.video_codec.c_str());
+	obs_data_set_int(settings, "record_height", cfg.record_height);
 }
 
 void fill_window_list(obs_property_t *list, const std::string &current)
@@ -120,6 +121,7 @@ void settings_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "disk_quota_gb", def.disk_quota_gb);
 	obs_data_set_default_bool(settings, "game_audio_only", def.game_audio_only);
 	obs_data_set_default_string(settings, "video_codec", def.video_codec.c_str());
+	obs_data_set_default_int(settings, "record_height", def.record_height);
 	obs_data_set_default_string(settings, "note", PT("Note"));
 #ifdef __APPLE__
 	obs_data_set_default_string(settings, "input_access",
@@ -139,6 +141,7 @@ void settings_update(void *, obs_data_t *settings)
 	cfg.disk_quota_gb = (int)obs_data_get_int(settings, "disk_quota_gb");
 	cfg.game_audio_only = obs_data_get_bool(settings, "game_audio_only");
 	cfg.video_codec = obs_data_get_string(settings, "video_codec");
+	cfg.record_height = (int)obs_data_get_int(settings, "record_height");
 	const std::string exes = obs_data_get_string(settings, "target_exes");
 	if (!exes.empty())
 		cfg.target_exes.push_back(exes); // already ";"-separated
@@ -147,6 +150,7 @@ void settings_update(void *, obs_data_t *settings)
 	blog(LOG_INFO, "[gamecap] settings saved");
 	if (apply_codec_policy(cfg))
 		blog(LOG_INFO, "[gamecap] the new recording encoder is used after OBS is restarted");
+	apply_resolution_policy(cfg);
 
 	// Confirming the dialog with a program selected makes that program what
 	// is recorded, picture and (optionally) sound. Applied every time, so
@@ -204,6 +208,14 @@ obs_properties_t *settings_properties(void *data)
 	obs_property_list_add_string(p, T("VideoCodec.Hevc"), "hevc");
 	obs_property_list_add_string(p, T("VideoCodec.Keep"), "keep");
 	obs_property_set_long_description(p, PT("VideoCodec.Tip"));
+
+	p = obs_properties_add_list(props, "record_height", T("RecordHeight"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(p, T("RecordHeight.720"), 720);
+	obs_property_list_add_int(p, T("RecordHeight.1080"), 1080);
+	obs_property_list_add_int(p, T("RecordHeight.1440"), 1440);
+	obs_property_list_add_int(p, T("RecordHeight.2160"), 2160);
+	obs_property_list_add_int(p, T("RecordHeight.Keep"), 0);
+	obs_property_set_long_description(p, T("RecordHeight.Tip"));
 
 	p = obs_properties_add_int(props, "disk_quota_gb", T("DiskQuota"), 1, 100000, 1);
 	obs_property_int_set_suffix(p, " GB");

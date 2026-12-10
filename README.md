@@ -114,6 +114,7 @@ Open **Tools → Gamecap Settings…** to configure. Changes apply the next time
 | **Session folder** | `<OBS recording path>/gamecap` | Root directory for recorded sessions (`sessions/<session_id>/`). While enabled, recordings are written here instead of OBS's default recording folder. |
 | **Record only the chosen game's sound** | On | Captures target game audio only and mutes global desktop/mic devices in the mixer (reversible anytime). |
 | **Recording codec** | HEVC | Configures OBS to use hardware HEVC encoding, or selects *Leave OBS's setting alone*. Restart OBS after changing. |
+| **Recording resolution** | 1080p | Sets OBS's output (scaled) resolution to this height, keeping the canvas's shape and never exceeding the canvas: 720p / 1080p / 1440p / 2160p, or *Leave OBS's setting alone*. Applies as soon as you confirm, unless OBS is recording or streaming. |
 | **Local disk warning threshold** | 50 GB | Logs a warning when unuploaded local recordings exceed this size; never deletes unuploaded data. |
 
 - **Config file location**:
