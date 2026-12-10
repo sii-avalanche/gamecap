@@ -11,7 +11,8 @@ resolve_obs_app() {
 			echo "not an OBS.app: $given" >&2
 			return 1
 		}
-		echo "$given"
+		# Absolute: the scripts link against it and point symlinks at it.
+		(cd "$given" && pwd)
 		return 0
 	fi
 	for candidate in \
