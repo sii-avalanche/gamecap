@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import re
 from contextlib import asynccontextmanager
@@ -12,7 +13,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
 from .jobs import InProcessRunner, Jobs
-from .storage import Storage, StorageError
+from .storage import InsufficientStorage, Storage, StorageError
 
 MAX_CHUNK = 64 << 20
 MAX_JSON = 16 << 20
@@ -27,10 +28,11 @@ def create_app(
     workers: int | None = None,
     finish_workers: int = 1,
     partial: bool = True,
+    min_free_bytes: int = 0,
 ) -> FastAPI:
     """background_jobs=False (tests): nothing runs until the caller asks
     for it with app.state.jobs.run_pending(), and it runs in this process."""
-    storage = Storage(Path(data_dir))
+    storage = Storage(Path(data_dir), min_free_bytes=min_free_bytes)
     jobs = Jobs(
         storage,
         export_dir,
@@ -38,6 +40,7 @@ def create_app(
         workers=workers,
         finish_workers=finish_workers,
         partial=partial,
+        min_free_bytes=min_free_bytes,
     )
 
     @asynccontextmanager
@@ -81,9 +84,15 @@ def create_app(
             raise StorageError("body must be a JSON object")
         return value
 
+    def summary(state: dict) -> dict:
+        found = storage.summary(state)
+        if not jobs.partial:
+            found["pending_segments"] = 0
+        return found
+
     @app.get("/healthz")
     async def healthz():
-        return {"ok": True}
+        return {"ok": True, **await run_in_threadpool(storage.disk)}
 
     @app.put("/api/v1/sessions/{sid}/meta", status_code=204)
     async def put_meta(sid: str, request: Request):
@@ -98,8 +107,31 @@ def create_app(
 
     @app.put("/api/v1/sessions/{sid}/segments/{index}/files/{kind}")
     async def put_file(sid: str, index: int, kind: str, request: Request, offset: int = 0):
-        data = await read_body(request, MAX_CHUNK)
-        size = await run_in_threadpool(storage.append, sid, client_id(request), index, kind, offset, data)
+        declared = request.headers.get("content-length")
+        if declared and int(declared) > MAX_CHUNK:
+            raise StorageError("request body too large")
+        # The body goes to the file as it arrives, so a request never holds
+        # more than one network read in memory, however many upload at once.
+        f = await run_in_threadpool(
+            storage.begin_append, sid, client_id(request), index, kind, offset, int(declared or 0)
+        )
+        failure: StorageError | None = None
+        try:
+            received = 0
+            async for chunk in request.stream():
+                received += len(chunk)
+                if received > MAX_CHUNK:
+                    failure = StorageError("request body too large")
+                    break
+                await run_in_threadpool(f.write, chunk)
+        except OSError as err:
+            if err.errno != errno.ENOSPC:
+                raise
+            failure = InsufficientStorage("the server's disk is full; the upload is refused until there is room again")
+        finally:
+            size = await run_in_threadpool(storage.end_append, sid, index, kind, f)
+        if failure:
+            raise failure
         return {"size": size}
 
     @app.delete("/api/v1/sessions/{sid}/segments/{index}/files/{kind}", status_code=204)
@@ -133,11 +165,11 @@ def create_app(
     @app.get("/api/v1/sessions")
     async def list_sessions():
         states = await run_in_threadpool(storage.list_sessions)
-        return {"sessions": [storage.summary(s) for s in states], "jobs": jobs.stats()}
+        return {"sessions": [summary(s) for s in states], "jobs": jobs.stats(), "disk": storage.disk()}
 
     @app.get("/api/v1/sessions/{sid}")
     async def get_session(sid: str):
         state = await run_in_threadpool(storage.load_state, sid)
-        return {**storage.summary(state), "detail": state}
+        return {**summary(state), "detail": state}
 
     return app

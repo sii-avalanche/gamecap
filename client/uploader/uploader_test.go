@@ -33,6 +33,7 @@ type mockServer struct {
 	putCalls  int
 	corrupt   map[string]bool // corrupt this file once when it is completed
 	failAll   bool
+	full      bool // the disk is full: chunks are refused, everything else works
 	bytesRecv map[string]int64
 }
 
@@ -83,6 +84,10 @@ func (m *mockServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			m.putCalls++
 			if r.ContentLength != int64(len(body)) {
 				http.Error(w, "chunks must carry Content-Length", http.StatusLengthRequired)
+				return
+			}
+			if m.full {
+				writeJSON(http.StatusInsufficientStorage, map[string]any{"error": "not enough free disk space", "free_bytes": 0})
 				return
 			}
 			offset, _ := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
@@ -420,6 +425,54 @@ func TestServerDownThenRecovers(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 	sameFile(t, v0, f.serverFile("s1", 0, "video"))
+}
+
+// A server whose disk is full refuses chunks. Nothing is lost: the files stay
+// on the recording machine and go up, from where they stopped, once the
+// server has room again.
+func TestServerDiskFullThenRoomAgain(t *testing.T) {
+	f := newFixture(t)
+	v0 := f.addSegment("s1", 0, 2500)
+	v1 := f.addSegment("s1", 1, 1800)
+	f.addManifest("s1", 2)
+	f.up.Client.ChunkSize = 1000
+
+	// The first segment's logs and part of its video are taken, then the disk fills up.
+	f.server.mu.Lock()
+	f.server.files["s1/0/video"] = append([]byte{}, mustRead(t, v0)[:1000]...)
+	f.server.full = true
+	f.server.mu.Unlock()
+
+	st := f.run()
+	if st.Errors == 0 || !st.UploadPending {
+		t.Fatalf("status %+v", st)
+	}
+	f.now = f.now.Add(time.Hour)
+	f.run()
+	if !exists(v0) || !exists(v1) {
+		t.Fatal("deleted a video the server never confirmed")
+	}
+
+	f.server.mu.Lock()
+	f.server.full = false
+	f.server.mu.Unlock()
+	if st := f.run(); st.Errors != 0 || st.UploadPending {
+		t.Fatalf("status %+v", st)
+	}
+	sameFile(t, v0, f.serverFile("s1", 0, "video"))
+	sameFile(t, v1, f.serverFile("s1", 1, "video"))
+	if got := f.server.bytesRecv["s1/0/video"]; got != 1500 {
+		t.Fatalf("resent what the server already had: %d bytes received, want 1500", got)
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 func TestCorruptedUploadIsResent(t *testing.T) {

@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import os
 import queue
+import shutil
 import threading
 import time
 from dataclasses import dataclass
@@ -31,6 +32,8 @@ ADVANCE, FINISH = "advance", "finish"
 # Generous limits: they only exist so that a stuck process cannot hold a
 # worker for ever.
 TIMEOUT_S = {ADVANCE: 30 * 60, FINISH: 6 * 3600}
+# How often work that could not be done (no room on the disk) is looked at again.
+SWEEP_S = 10 * 60
 
 
 def default_workers() -> int:
@@ -43,6 +46,7 @@ class _Session:
     want_finish: bool = False
     queued: bool = False
     running: str | None = None
+    since: float = 0.0  # when the oldest piece of work still waiting was asked for
 
 
 class Jobs:
@@ -55,9 +59,12 @@ class Jobs:
         workers: int | None = None,
         finish_workers: int = 1,
         partial: bool = True,
+        min_free_bytes: int = 0,
     ):
         self.storage = storage
         self.export_dir = export_dir
+        self.min_free_bytes = min_free_bytes
+        self._stopping = threading.Event()
         self.partial = partial and export_dir is not None
         self.runner = runner or SubprocessRunner()
         self._workers = {ADVANCE: workers or default_workers(), FINISH: max(1, finish_workers)}
@@ -86,7 +93,9 @@ class Jobs:
                 following = str(len(partial.get("parts") or []))
                 if self.partial and following in state["segments"] and following not in (partial.get("failed") or {}):
                     self._want(sid, ADVANCE)
-            elif "validation" not in state or (self.export_dir is not None and "export" not in state):
+            elif "validation" not in state or (
+                self.export_dir is not None and ("export" not in state or state["export"].get("retry"))
+            ):
                 self._want(sid, FINISH)
 
     def start(self) -> None:
@@ -96,8 +105,19 @@ class Jobs:
                 thread = threading.Thread(target=self._work, args=(kind,), name=f"gamecap-{kind}-{n}", daemon=True)
                 thread.start()
                 self._threads.append(thread)
+        sweeper = threading.Thread(target=self._sweep, name="gamecap-sweep", daemon=True)
+        sweeper.start()
+        self._threads.append(sweeper)
+
+    def _sweep(self) -> None:
+        while not self._stopping.wait(SWEEP_S):
+            try:
+                self.enqueue_unfinished()
+            except Exception:
+                log.exception("looking for unfinished work failed")
 
     def stop(self) -> None:
+        self._stopping.set()
         for kind, count in self._workers.items():
             for _ in range(count):
                 self._ready[kind].put(None)
@@ -109,6 +129,8 @@ class Jobs:
         """How much work is waiting and running, by kind."""
         with self._lock:
             sessions = list(self._sessions.values())
+        now = time.time()
+        waiting = [s for s in sessions if s.want_advance or s.want_finish]
         return {
             "waiting": {
                 ADVANCE: sum(1 for s in sessions if s.want_advance and not s.want_finish),
@@ -116,6 +138,8 @@ class Jobs:
             },
             "running": {kind: sum(1 for s in sessions if s.running == kind) for kind in (ADVANCE, FINISH)},
             "workers": dict(self._workers),
+            # A number that keeps growing means the workers cannot keep up.
+            "oldest_waiting_s": round(max((now - s.since for s in waiting), default=0.0), 1),
         }
 
     def run_pending(self) -> None:
@@ -145,6 +169,8 @@ class Jobs:
     def _want(self, sid: str, kind: str) -> None:
         with self._lock:
             session = self._sessions.setdefault(sid, _Session())
+            if not (session.want_advance or session.want_finish):
+                session.since = time.time()
             if kind == FINISH:
                 session.want_finish = True
             else:
@@ -200,6 +226,7 @@ class Jobs:
         if state["status"] != "receiving":
             return  # finished meanwhile; the whole export takes over
         try:
+            self._check_room()
             partial = self.runner.run(
                 ADVANCE,
                 timeout=TIMEOUT_S[ADVANCE],
@@ -207,7 +234,9 @@ class Jobs:
                 out_dir=str(self.export_dir),
                 previous=state.get("partial"),
             )
-        except WorkerError as err:
+        except (WorkerError, OSError) as err:
+            # Nothing is marked as failed: the segment is tried again when
+            # unfinished work is looked at next.
             log.warning("session %s: partial export failed: %s", sid, err)
             partial = dict(state.get("partial") or {}, error=str(err), updated_at=time.time())
         self.storage.update_state(sid, partial=partial)
@@ -215,13 +244,23 @@ class Jobs:
             log.warning("session %s: partial export stopped: %s", sid, partial["failed"])
         log.info("session %s: partial export has %d segment(s)", sid, len(partial.get("parts") or []))
 
+    def _check_room(self) -> None:
+        """Refuses to start an export that the disk has no room for, rather
+        than leaving half of one behind."""
+        if self.export_dir is None or not self.min_free_bytes:
+            return
+        self.export_dir.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(self.export_dir).free
+        if free < self.min_free_bytes:
+            raise OSError(28, f"No space left for exports: {free >> 20} MiB free at {self.export_dir}")
+
     def _finish(self, sid: str) -> None:
         """Runs whichever of the two steps the session still lacks."""
         directory = self.storage.session_dir(sid)
         state = self.storage.load_state(sid)
         if "validation" not in state:
             self._validate(sid, directory, state)
-        if self.export_dir is not None and "export" not in state:
+        if self.export_dir is not None and ("export" not in state or state["export"].get("retry")):
             self._export(sid, directory, state)
 
     def _validate(self, sid: str, directory: Path, state: dict) -> None:
@@ -250,6 +289,7 @@ class Jobs:
 
     def _export(self, sid: str, directory: Path, state: dict) -> None:
         try:
+            self._check_room()
             export = self.runner.run(
                 "export", timeout=TIMEOUT_S[FINISH], session_dir=str(directory), out_dir=str(self.export_dir)
             )
@@ -258,6 +298,8 @@ class Jobs:
         except Exception as err:
             log.warning("session %s: export failed: %s", sid, err)
             export = {"error": str(err), "exported_at": time.time()}
+            if "No space left" in str(err):
+                export["retry"] = True  # not the session's fault: tried again when there is room
         fields: dict = {"export": export}
         partial = state.get("partial")
         if partial and partial.get("folder") and "video" in export:

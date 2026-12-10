@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import os
+import shutil
 import struct
 import threading
 import time
@@ -537,3 +539,156 @@ def test_work_runs_in_a_process_of_its_own(session, tmp_path):
     # A process that dies takes nothing else with it; the caller is told why.
     with pytest.raises(WorkerError, match="validate failed"):
         runner.run("validate", session_dir=str(tmp_path / "missing"), require_manifest=True)
+
+
+# -- many machines, long recordings, a server that can fail --------------------
+
+
+def disk_with(monkeypatch, free: int):
+    usage = shutil.disk_usage(".")
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: usage._replace(free=free))
+
+
+@pytest.fixture
+def guarded(tmp_path):
+    """A server that keeps 1 GiB of its disk free."""
+    data = tmp_path / "data"
+    app = create_app(data, data / "exports" / "lumine", background_jobs=False, min_free_bytes=1 << 30)
+    with TestClient(app) as client:
+        client.headers.update(HEADERS)
+        yield client, app, data
+
+
+def test_uploads_are_refused_while_the_disk_is_nearly_full(guarded, session, monkeypatch):
+    client, _app, data = guarded
+    sid = session.sid
+    video = files_of(session, 0)["video"]
+    url = f"/api/v1/sessions/{sid}/segments/0/files/video"
+
+    disk_with(monkeypatch, 100 << 20)
+    r = client.put(url, params={"offset": 0}, content=video.read_bytes()[:3000])
+    assert r.status_code == 507 and r.json()["free_bytes"] == 100 << 20 and r.json()["min_free_bytes"] == 1 << 30
+    assert client.get(url).status_code == 404  # nothing was taken
+    health = client.get("/healthz").json()
+    assert health["ok"] is True and health["accepting_uploads"] is False
+    assert client.get("/api/v1/sessions").json()["disk"]["accepting_uploads"] is False
+
+    # Room again: the uploader's next attempt goes through from the start.
+    disk_with(monkeypatch, 50 << 30)
+    upload_file(client, sid, 0, "video", video)
+    assert client.get(url).json() == {"size": video.stat().st_size}
+    assert client.get("/healthz").json()["accepting_uploads"] is True
+    assert not list(data.rglob("*.tmp"))
+
+
+def test_a_chunk_is_written_as_it_arrives(server, session, monkeypatch):
+    client, app, data = server
+    sid = session.sid
+    video = files_of(session, 0)["video"].read_bytes()
+    assert len(video) > 3000
+    url = f"/api/v1/sessions/{sid}/segments/0/files/video"
+
+    def pieces(blob, size=700):
+        for at in range(0, len(blob), size):
+            yield blob[at : at + size]
+
+    r = client.put(url, params={"offset": 0}, content=pieces(video[:1500]))  # no length announced
+    assert r.status_code == 200 and r.json() == {"size": 1500}
+    assert (data / "sessions" / sid / ".upload" / "seg_00000.video").read_bytes() == video[:1500]
+
+    # Only one request writes a file at a time; a second one is told where the file stands.
+    storage = app.state.storage
+    f = storage.begin_append(sid, "client-a", 0, "video", 1500)
+    f.write(video[1500:2100])
+    r = client.put(url, params={"offset": 1500}, content=video[1500:2500])
+    assert r.status_code == 409 and "writing" in r.json()["error"]
+    body = {"segment": session.segments[0], "files": {k: digest(p) for k, p in files_of(session, 0).items()}}
+    assert client.post(f"/api/v1/sessions/{sid}/segments/0/complete", json=body).status_code == 409
+    assert client.delete(url).status_code == 409
+    # The connection drops there. What arrived is kept, and the client carries on from it.
+    assert storage.end_append(sid, 0, "video", f) == 2100
+    assert client.get(url).json() == {"size": 2100}
+    r = client.put(url, params={"offset": 2100}, content=pieces(video[2100:]))
+    assert r.json() == {"size": len(video)}
+    assert (data / "sessions" / sid / ".upload" / "seg_00000.video").read_bytes() == video
+
+    # A body larger than a chunk may be is refused before any of it is read.
+    monkeypatch.setattr("gamecap.server.app.MAX_CHUNK", 1000)
+    events = f"/api/v1/sessions/{sid}/segments/0/files/events"
+    assert client.put(events, params={"offset": 0}, content=b"x" * 1001).status_code == 400
+    assert client.get(events).status_code == 404
+    assert client.put(events, params={"offset": 0}, content=pieces(b"x" * 2100)).status_code == 400
+
+
+def test_a_sealed_segment_is_on_the_disk_before_the_client_is_told(server, session, monkeypatch):
+    client, _app, data = server
+    synced: list[str] = []
+    real_fsync = os.fsync
+
+    def fsync(fd):
+        try:
+            synced.append(Path(os.readlink(f"/dev/fd/{fd}")).name)
+        except OSError:
+            synced.append("?")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    sid = session.sid
+    paths = files_of(session, 0)
+    for kind, path in paths.items():
+        upload_file(client, sid, 0, kind, path)
+    assert synced == []  # chunks are not synced one by one
+    body = {"segment": session.segments[0], "files": {k: digest(p) for k, p in paths.items()}}
+    assert client.post(f"/api/v1/sessions/{sid}/segments/0/complete", json=body).status_code == 204
+    # Three files, the segment's description, the server's record of the seal,
+    # and the directories whose entries changed.
+    assert len(synced) >= 5
+
+
+def test_the_listing_shows_how_far_behind_the_export_is(server, session):
+    client, app, _data = server
+    sid = session.sid
+    client.put(f"/api/v1/sessions/{sid}/meta", content=(session.dir / "meta.json").read_bytes())
+    assert upload_segment(client, session, 0).status_code == 204
+    assert upload_segment(client, session, 1).status_code == 204
+    listing = client.get("/api/v1/sessions").json()
+    assert listing["sessions"][0]["pending_segments"] == 2 and listing["sessions"][0]["partial_segments"] == 0
+    assert listing["jobs"]["waiting"]["advance"] == 1 and listing["jobs"]["oldest_waiting_s"] >= 0
+    assert listing["disk"]["free_bytes"] > 0
+
+    app.state.jobs.run_pending()
+    listing = client.get("/api/v1/sessions").json()
+    assert listing["sessions"][0]["pending_segments"] == 0 and listing["sessions"][0]["partial_segments"] == 2
+    assert listing["jobs"]["waiting"] == {"advance": 0, "finish": 0} and listing["jobs"]["oldest_waiting_s"] == 0
+
+
+def test_exports_wait_for_room_and_are_then_made_up_for(guarded, session, monkeypatch):
+    client, app, data = guarded
+    sid = session.sid
+    client.put(f"/api/v1/sessions/{sid}/meta", content=(session.dir / "meta.json").read_bytes())
+    for index in range(2):
+        assert upload_segment(client, session, index).status_code == 204
+
+    disk_with(monkeypatch, 100 << 20)  # filled up after the segments were taken
+    app.state.jobs.run_pending()
+    partial = client.get(f"/api/v1/sessions/{sid}").json()["detail"]["partial"]
+    assert "No space left" in partial["error"] and not partial.get("parts") and not partial.get("failed")
+    assert not list((data / "exports").rglob("*.m3u8"))
+
+    # Completing the session needs no room on the server; its export does.
+    manifest = json.loads((session.dir / "manifest.json").read_text())
+    r = client.post(f"/api/v1/sessions/{sid}/complete", json={"manifest": manifest, "aborted": False, "segments": [0, 1]})
+    assert r.status_code == 204
+    app.state.jobs.run_pending()
+    detail = client.get(f"/api/v1/sessions/{sid}").json()
+    assert detail["validation_ok"] is True and detail["exported"] is False
+    assert detail["detail"]["export"]["retry"] is True
+
+    # What the server does by itself every few minutes, once there is room again.
+    disk_with(monkeypatch, 50 << 30)
+    app.state.jobs.enqueue_unfinished()
+    app.state.jobs.run_pending()
+    detail = client.get(f"/api/v1/sessions/{sid}").json()
+    assert detail["exported"] is True and "retry" not in detail["detail"]["export"]
+    app.state.jobs.enqueue_unfinished()
+    assert nothing_waiting(app.state.jobs)
