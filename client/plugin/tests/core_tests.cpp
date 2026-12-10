@@ -6,12 +6,14 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "../src/core/format.h"
 #include "../src/core/input_state.h"
+#include "../src/core/mac_keymap.h"
 #include "../src/core/session_writer.h"
 #include "../src/core/util.h"
 
@@ -415,8 +417,35 @@ static void test_json_writer()
 	CHECK(j.str() == "{\"path\":\"C:\\\\a \\\"b\\\"\\n\",\"n\":-5,\"ok\":true,\"list\":[1,2],\"obj\":{\"x\":1.5}}");
 }
 
+static void test_mac_keymap()
+{
+	printf("test_mac_keymap\n");
+	// W, left and right shift, right control, an arrow key.
+	PcKey k = mac_key_to_pc(0x0D);
+	CHECK(k.scan == 0x11 && !k.e0 && k.vk == 'W');
+	k = mac_key_to_pc(0x38);
+	CHECK(k.scan == 0x2A && !k.e0 && k.vk == 0x10);
+	k = mac_key_to_pc(0x3C);
+	CHECK(k.scan == 0x36 && !k.e0 && k.vk == 0x10);
+	k = mac_key_to_pc(0x3E);
+	CHECK(k.scan == 0x1D && k.e0 && k.vk == 0x11);
+	k = mac_key_to_pc(0x7E);
+	CHECK(k.scan == 0x48 && k.e0 && k.vk == 0x26);
+	// Fn has no PC counterpart and must not collide with a real key.
+	k = mac_key_to_pc(0x3F);
+	CHECK(k.scan == 0x13F && !k.e0 && k.vk == 0);
+
+	// Every key code maps to its own key identity (scan code + prefix).
+	std::set<uint32_t> seen;
+	for (uint16_t code = 0; code < 0x80; code++) {
+		k = mac_key_to_pc(code);
+		CHECK(seen.insert((uint32_t)k.scan | (k.e0 ? 0x10000u : 0u)).second);
+	}
+}
+
 int main()
 {
+	test_mac_keymap();
 	test_json_writer();
 	test_input_state();
 	test_segments();

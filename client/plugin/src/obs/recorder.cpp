@@ -1,9 +1,5 @@
 #include "recorder.h"
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -21,7 +17,12 @@
 
 #include "../core/session_writer.h"
 #include "../core/util.h"
+#ifdef _WIN32
 #include "../win/input_capture.h"
+#else
+#include "../mac/input_capture.h"
+#endif
+#include "platform.h"
 #include "version.h"
 
 #define LOG(level, fmt, ...) blog(level, "[gamecap] " fmt, ##__VA_ARGS__)
@@ -36,19 +37,15 @@ struct Target {
 	std::string cls;
 };
 
-std::string to_lower(std::string s)
-{
-	for (char &c : s)
-		if (c >= 'A' && c <= 'Z')
-			c = (char)(c - 'A' + 'a');
-	return s;
-}
-
 std::string make_session_id()
 {
 	const time_t now = time(nullptr);
 	struct tm tm_local {};
+#ifdef _WIN32
 	localtime_s(&tm_local, &now);
+#else
+	localtime_r(&now, &tm_local);
+#endif
 	char stamp[32];
 	strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm_local);
 	char *uuid = os_generate_uuid();
@@ -293,8 +290,9 @@ private:
 		j.field("session_id", session_id_);
 		j.field("client_id", cfg_.client_id);
 		j.field("plugin_version", GAMECAP_VERSION);
+		j.field("platform", platform::name());
 		j.field("obs_version", obs_get_version_string());
-		j.field("obs_pid", (int64_t)GetCurrentProcessId());
+		j.field("obs_pid", platform::process_id());
 		// The same instant on the wall clock and on the event/frame clock.
 		j.field("started_unix_ms", started_unix_ms_);
 		j.field("started_clock_ns", started_clock_ns_);
@@ -322,17 +320,8 @@ private:
 		}
 
 		// System input settings that change what raw mouse counts mean.
-		int mouse_speed = 0;
-		int mouse_params[3] = {0, 0, 0};
-		SystemParametersInfoW(SPI_GETMOUSESPEED, 0, &mouse_speed, 0);
-		SystemParametersInfoW(SPI_GETMOUSE, 0, mouse_params, 0);
-		char layout[KL_NAMELENGTH] = {0};
-		GetKeyboardLayoutNameA(layout);
 		j.key("input").begin_object();
-		j.field("mouse_speed", (int64_t)mouse_speed);
-		j.field("mouse_acceleration", mouse_params[2] != 0);
-		j.field("keyboard_layout", layout);
-		j.field("game_sensitivity", ""); // not readable; fill in by hand if needed
+		platform::write_input_meta(j);
 		j.end_object();
 
 		j.key("targets").begin_array();
@@ -348,49 +337,30 @@ private:
 		return j.str();
 	}
 
-	static bool enum_source(void *param, obs_source_t *source)
-	{
-		auto *found = static_cast<std::vector<Target> *>(param);
-		// Only game capture counts: a window capture may point at any
-		// application, and its keystrokes must not be logged implicitly.
-		const char *id = obs_source_get_unversioned_id(source);
-		if (!id || strcmp(id, "game_capture") != 0 || !obs_source_active(source))
-			return true;
-
-		calldata_t cd = {0};
-		if (proc_handler_call(obs_source_get_proc_handler(source), "get_hooked", &cd) &&
-		    calldata_bool(&cd, "hooked")) {
-			const char *exe = calldata_string(&cd, "executable");
-			const char *title = calldata_string(&cd, "title");
-			const char *cls = calldata_string(&cd, "class");
-			if (exe && *exe)
-				found->push_back(Target{to_lower(exe), title ? title : "", cls ? cls : ""});
-		}
-		calldata_free(&cd);
-		return true;
-	}
-
 	void update_targets()
 	{
-		std::vector<Target> found;
-		obs_enum_sources(enum_source, &found);
+		const std::vector<platform::App> found = platform::captured_apps(cfg_);
 
-		std::vector<std::string> exes = cfg_.target_exes;
+		std::vector<std::string> ids = cfg_.target_exes;
 		bool new_target = false;
 		{
 			std::lock_guard<std::mutex> lock(meta_mu_);
-			for (const Target &t : found) {
-				exes.push_back(t.exe);
+			for (const platform::App &app : found) {
+				ids.push_back(app.id);
 				bool known = false;
 				for (const Target &seen : targets_seen_)
-					known = known || seen.exe == t.exe;
+					known = known || seen.exe == app.exe;
 				if (!known) {
-					targets_seen_.push_back(t);
+					targets_seen_.push_back(Target{app.exe, app.title, app.cls});
 					new_target = true;
 				}
 			}
 		}
-		capture_->set_targets(exes);
+		capture_->set_targets(ids);
+#ifdef __APPLE__
+		const platform::Region region = platform::capture_region();
+		capture_->set_region(region.x, region.y, region.w, region.h);
+#endif
 		if (new_target) {
 			writer_->write_meta(build_meta());
 			LOG(LOG_INFO, "tracking input for '%s'", found.back().exe.c_str());
@@ -740,6 +710,10 @@ void recorder_on_recording_starting()
 		LOG(LOG_WARNING, "no recording output available");
 		return;
 	}
+	// Only when a recording is started by the user, and only when there is
+	// a game whose input would be recorded.
+	if (!cfg.target_exes.empty())
+		platform::request_input_access();
 	if (recorder_arm(output, cfg)) {
 		const std::string dir = recorder_session_dir();
 		apply_split_settings(output, dir);

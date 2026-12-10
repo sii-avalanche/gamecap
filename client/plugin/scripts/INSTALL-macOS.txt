@@ -1,0 +1,71 @@
+Gamecap for OBS Studio (macOS)
+==============================
+
+要求 / Requirements
+  macOS 13 或更新，OBS Studio 31 或更新。Apple 芯片和 Intel 都支持。
+  macOS 13 or newer, OBS Studio 31 or newer. Apple silicon and Intel.
+
+安装 / Install
+  1. 退出 OBS。
+     Quit OBS.
+  2. 把本压缩包里的 gamecap.plugin 整个复制到：
+     Copy gamecap.plugin from this archive into:
+
+         ~/Library/Application Support/obs-studio/plugins/
+
+     （在访达里按 Shift-Command-G，粘贴上面这个路径即可打开；
+       plugins 文件夹不存在就新建。）
+     (In Finder press Shift-Command-G and paste the path; create the
+      "plugins" folder if it does not exist.)
+
+  3. 这个插件没有经过 Apple 公证。从网上下载的压缩包需要先去掉隔离标记，
+     否则 OBS 加载不了它。在"终端"里运行：
+     The plugin is not notarized by Apple. A copy downloaded from the
+     internet must have its quarantine mark removed before OBS can load
+     it. Run this in Terminal:
+
+         xattr -dr com.apple.quarantine ~/Library/Application\ Support/obs-studio/plugins/gamecap.plugin
+
+  4. 启动 OBS。"工具"菜单里出现两项 Gamecap 就说明装好了。
+     Start OBS. Two "Gamecap" entries in the Tools menu mean it is installed.
+
+  5. 允许 OBS 监控输入，否则录不到键盘：打开"系统设置 → 隐私与安全性 →
+     输入监控"，打开 OBS 的开关，然后重新启动 OBS。"Gamecap 设置"窗口里
+     的"输入监控权限"一行会显示当前状态。
+     Allow OBS to monitor input, or no keyboard input can be recorded: open
+     System Settings > Privacy & Security > Input Monitoring, turn OBS on,
+     then restart OBS. The "Input Monitoring" row of the Gamecap settings
+     window shows the current state.
+
+使用 / Use
+  1. 先打开游戏，再打开 OBS 菜单：工具 > Gamecap 设置…。
+     Start the game, then open Tools > Gamecap Settings... in OBS.
+  2. 在"游戏窗口"里选中这个游戏；把"服务器地址"填成服务器的地址
+     （留空则只在本机保存，不上传也不删除）。点确定。
+     Pick the game under "Game window" and fill in the server address
+     (leave it empty to keep everything on this computer). Confirm.
+  3. 正常开始和停止录制。
+     Record as usual.
+
+  点确定时，插件会把当前场景的"macOS 屏幕采集"源设成只采集所选游戏
+  （没有就新建），并把桌面音频和麦克风静音。录像编码器会被设成硬件
+  HEVC（可在设置里改回不干预）。
+  On confirm, the plugin sets the scene's macOS Screen Capture source to
+  capture only that game (creating one if needed) and mutes desktop audio
+  and the microphone. The recording encoder is set to hardware HEVC (this
+  can be turned off in the settings).
+
+  没有选游戏时不记录任何键盘和鼠标输入。选了以后，只有这个游戏在最前面
+  时才记录。游戏内聊天和登录框里输入的内容也会被记录。
+  Nothing is recorded from the keyboard and mouse until a game is picked,
+  and then only while that game is in front. Text typed into in-game chat
+  or login boxes is recorded too.
+
+  录下的视频和日志在"会话目录"里（默认是 OBS 录像路径下的 gamecap
+  文件夹），不在 OBS 原来的录像路径里。
+  Videos and logs go to the session folder (by default a "gamecap" folder
+  inside OBS's recording path), not to OBS's usual recording path.
+
+卸载 / Uninstall
+  退出 OBS，删除 ~/Library/Application Support/obs-studio/plugins/gamecap.plugin。
+  Quit OBS and delete ~/Library/Application Support/obs-studio/plugins/gamecap.plugin.

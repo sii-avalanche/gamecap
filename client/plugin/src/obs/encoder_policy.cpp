@@ -13,6 +13,9 @@ namespace gamecap {
 
 namespace {
 
+// The hardware encoder of Apple silicon and recent Intel Macs.
+const char *kAppleHevc = "com.apple.videotoolbox.videoencoder.ave.hevc";
+
 bool encoder_exists(const char *id)
 {
 	return obs_get_encoder_codec(id) != nullptr;
@@ -56,6 +59,8 @@ bool apply_codec_policy(const Config &cfg)
 			pick = "nvenc_hevc";
 		else if (encoder_exists("h265_texture_amf"))
 			pick = "amd_hevc";
+		else if (encoder_exists(kAppleHevc))
+			pick = "apple_hevc";
 		if (!pick) {
 			LOG(LOG_WARNING, "no hardware HEVC encoder on this machine; recording stays on '%s'",
 			    current ? current : "?");
@@ -71,7 +76,8 @@ bool apply_codec_policy(const Config &cfg)
 	if (is_hevc(current))
 		return false;
 	const char *pick = nullptr;
-	for (const char *id : {"obs_nvenc_hevc_tex", "ffmpeg_hevc_nvenc", "h265_texture_amf", "obs_qsv11_hevc"}) {
+	for (const char *id :
+	     {"obs_nvenc_hevc_tex", "ffmpeg_hevc_nvenc", "h265_texture_amf", "obs_qsv11_hevc", kAppleHevc}) {
 		if (encoder_exists(id)) {
 			pick = id;
 			break;
