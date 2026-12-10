@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest, macos-latest]
     defaults:
       run:
         working-directory: client/uploader
@@ -57,6 +57,49 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - run: go build -o dist/ .
+
+  plugin-macos:
+    name: Plugin on macOS (build and OBS integration test)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: client/uploader/go.mod
+          cache: false
+      - name: Cache OBS
+        uses: actions/cache@v4
+        with:
+          path: |
+            obs-arm64
+            obs-x86_64
+          key: obs-${{ env.OBS_VERSION }}-macos
+      - name: Get OBS
+        run: |
+          client/plugin/scripts/fetch-obs.sh "$OBS_VERSION" arm64 obs-arm64
+          client/plugin/scripts/fetch-obs.sh "$OBS_VERSION" x86_64 obs-x86_64
+      - name: Build
+        run: |
+          client/plugin/scripts/build-uploader.sh
+          client/plugin/scripts/build.sh --obs-arm64 obs-arm64/OBS.app --obs-x86_64 obs-x86_64/OBS.app --tests
+      - name: Unit tests
+        run: client/plugin/dist/core_tests
+      # Same test as on Windows: the real libobs without its UI records with
+      # file splitting while the plugin is loaded.
+      - name: Integration test (MKV)
+        run: client/plugin/tests/run-obs-harness-mac.sh --obs obs-arm64/OBS.app ffmpeg_muxer mkv
+      - name: Integration test (hybrid MP4)
+        run: client/plugin/tests/run-obs-harness-mac.sh --obs obs-arm64/OBS.app mp4_output mp4
+      - name: Integration test (hybrid MOV)
+        run: client/plugin/tests/run-obs-harness-mac.sh --obs obs-arm64/OBS.app mov_output mov
+      - name: Package
+        run: client/plugin/scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gamecap-plugin-macos
+          path: client/plugin/dist/gamecap-*-macos-universal.zip
+          if-no-files-found: error
 
   plugin:
     name: Plugin (build and OBS integration test)
