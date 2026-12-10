@@ -166,5 +166,5 @@ WSL 里对应的是 `client/plugin/tests/run-obs-harness.sh`，还可以指定�
 
 ### CI 与发布
 
-- 每次推送和 PR 都会跑 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：上面三组测试，加上插件的 Windows 构建和集成测试。CI 机器上没有 OBS，会下载官方发布包。
+- 每次推送和 PR 都会跑 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：上面三组测试，加上插件的 Windows 构建和集成测试。CI 机器上没有 OBS，会下载官方发布包。构建只针对一个 OBS 版本，构建出的同一份二进制还会放进 OBS 31.0、31.1、32.2 里各跑一遍集成测试。
 - 发布新版本：改 `client/plugin/src/obs/version.h` 里的版本号并提交，然后打同名标签推送，例如 `git tag v0.2.0 && git push origin v0.2.0`。[`release.yml`](.github/workflows/release.yml) 会构建并把安装包挂到 Release 上。标签和版本号不一致时发布会失败。

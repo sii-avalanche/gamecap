@@ -88,5 +88,40 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: gamecap-plugin
-          path: client/plugin/dist/gamecap.dll
+          path: |
+            client/plugin/dist/gamecap.dll
+            client/plugin/dist/obs_harness.exe
           if-no-files-found: error
+
+  # The released plugin is built against one OBS version but is installed
+  # into whatever OBS the user has. Run the same binaries inside the older
+  # releases the README promises to support.
+  plugin-compat:
+    name: Plugin on OBS ${{ matrix.obs }}
+    needs: plugin
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        obs: ["31.0.4", "31.1.2", "32.2.2"]
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: gamecap-plugin
+          path: client/plugin/dist
+      - name: Cache OBS
+        uses: actions/cache@v4
+        with:
+          path: obs-studio
+          key: obs-${{ matrix.obs }}-windows-x64
+      - name: Get OBS
+        run: client\plugin\scripts\fetch-obs.ps1 -Version ${{ matrix.obs }} -OutDir obs-studio
+      - name: Integration test (MKV)
+        run: client\plugin\tests\run-obs-harness.ps1 -ObsDir obs-studio -OutputId ffmpeg_muxer -Ext mkv
+      - name: Integration test (hybrid MP4)
+        run: client\plugin\tests\run-obs-harness.ps1 -ObsDir obs-studio -OutputId mp4_output -Ext mp4
