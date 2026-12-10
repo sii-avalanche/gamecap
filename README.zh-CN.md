@@ -24,35 +24,44 @@ OBS Studio 游戏数据采集插件：在录制游戏画面的同时实现帧级
 
 ### Windows
 
-1. 关闭 OBS Studio，并解压发布压缩包。
-2. 运行安装脚本（支持幂等重复执行，升级或修复重装直接再跑一遍即可）：
-   - **直接双击 `install.bat`** *（若提示权限不足，右键 `install.bat` → **以管理员身份运行**）*，或
-   - 在 PowerShell 中执行：
-     ```powershell
-     powershell -ExecutionPolicy Bypass -File .\install.ps1
-     # 可选：同时预填服务器地址，或安装到便携版 OBS
-     powershell -ExecutionPolicy Bypass -File .\install.ps1 -ServerUrl http://192.168.1.10:8080
-     powershell -ExecutionPolicy Bypass -File .\install.ps1 -ObsDir "D:\Portable\OBS Studio"
-     ```
+1. 关闭 OBS Studio。
+2. 在 PowerShell 中直接从 GitHub 安装或更新 *（若提示权限不足，请以管理员身份打开 PowerShell）*：
+   ```powershell
+   irm https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.ps1 | iex
+   ```
+   同时预填上传配置（参数均可选；不带参数重跑即可升级插件并保留已有配置）：
+   ```powershell
+   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.ps1))) `
+     -BaseUrl http://192.168.1.10:8080 -Token YOUR_TOKEN -Contributor YOUR_NAME
+   ```
+   *（也支持 `-Version`、`-ObsDir "D:\Portable\OBS Studio"`、`-PluginRoot` 与 `-Uninstall`。）*
+
+   或下载并解压发布压缩包，双击 `install.bat`（或在 PowerShell 中运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1`）。
 3. 启动 OBS Studio。菜单栏中出现 **工具 → Gamecap 设置…** 即表示安装成功。
 
 <details>
 <summary>手动安装与卸载（Windows）</summary>
 
 - **手动安装**：将 `gamecap` 文件夹复制到 `C:\ProgramData\obs-studio\plugins\`（资源管理器地址栏粘贴 `%ProgramData%\obs-studio\plugins`）。便携模式 OBS 请将 `gamecap\bin\64bit\*` 复制到 `<OBS>\obs-plugins\64bit\`，将 `gamecap\data\*` 复制到 `<OBS>\data\obs-plugins\gamecap\`。
-- **卸载**：关闭 OBS 后执行 `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall`（或手动删除 `C:\ProgramData\obs-studio\plugins\gamecap`），配置与历史录像会被保留。
+- **卸载**：关闭 OBS 后执行 `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.ps1))) -Uninstall`（或手动删除 `C:\ProgramData\obs-studio\plugins\gamecap`），配置与历史录像会被保留。
 
 </details>
 
 ### macOS
 
-1. 退出 OBS Studio，并解压发布压缩包。
-2. 在「终端」进入解压目录运行安装脚本（支持幂等重复执行，会自动移除系统隔离属性）：
+1. 退出 OBS Studio。
+2. 在「终端」直接从 GitHub 安装或更新（支持重复执行，会自动移除系统隔离属性）：
    ```bash
-   bash install.sh
-   # 可选：同时预填服务器地址
-   bash install.sh --server-url http://192.168.1.10:8080
+   curl -fsSL https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.sh | sh
    ```
+   同时预填上传配置（参数均可选；不带参数重跑即可升级插件并保留已有配置）：
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.sh | sh -s -- \
+     --base-url http://192.168.1.10:8080 --token YOUR_TOKEN --contributor YOUR_NAME
+   ```
+   *（也支持 `--version`、`--plugin-root` 与 `--uninstall`。）*
+
+   或下载并解压发布压缩包，在解压目录中运行 `bash install.sh`。
 3. 启动 OBS Studio，确认菜单栏出现 **工具 → Gamecap 设置…**。
 4. 授予 **输入监控** 权限，否则无法采集键盘输入：
    - 打开 **系统设置 → 隐私与安全性 → 输入监控**
@@ -68,7 +77,7 @@ OBS Studio 游戏数据采集插件：在录制游戏画面的同时实现帧级
   ```bash
   xattr -dr com.apple.quarantine ~/Library/Application\ Support/obs-studio/plugins/gamecap.plugin
   ```
-- **卸载**：退出 OBS 后执行 `bash install.sh --uninstall`（或手动删除 `~/Library/Application Support/obs-studio/plugins/gamecap.plugin`），配置与历史录像会被保留。
+- **卸载**：退出 OBS 后执行 `curl -fsSL https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.sh | sh -s -- --uninstall`（或手动删除 `~/Library/Application Support/obs-studio/plugins/gamecap.plugin`），配置与历史录像会被保留。
 
 </details>
 

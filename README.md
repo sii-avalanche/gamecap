@@ -24,35 +24,44 @@ An OBS Studio plugin for frame-accurate gameplay video and keyboard/mouse input 
 
 ### Windows
 
-1. Close OBS Studio and extract the release zip archive.
-2. Run the installer script (safe to re-run for upgrades or repairs):
-   - **Double-click `install.bat`** *(if prompted for permissions, right-click `install.bat` → **Run as administrator**)*, or
-   - Run in PowerShell:
-     ```powershell
-     powershell -ExecutionPolicy Bypass -File .\install.ps1
-     # Optional: pre-configure server address or install into portable OBS
-     powershell -ExecutionPolicy Bypass -File .\install.ps1 -ServerUrl http://192.168.1.10:8080
-     powershell -ExecutionPolicy Bypass -File .\install.ps1 -ObsDir "D:\Portable\OBS Studio"
-     ```
+1. Close OBS Studio.
+2. Install or update directly from GitHub in PowerShell *(if prompted for permissions, run PowerShell as administrator)*:
+   ```powershell
+   irm https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.ps1 | iex
+   ```
+   With upload settings pre-configured (all arguments optional; re-running without them updates the plugin and keeps existing settings):
+   ```powershell
+   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.ps1))) `
+     -BaseUrl http://192.168.1.10:8080 -Token YOUR_TOKEN -Contributor YOUR_NAME
+   ```
+   *(Also supports `-Version`, `-ObsDir "D:\Portable\OBS Studio"`, `-PluginRoot`, and `-Uninstall`.)*
+
+   Or download and extract a release zip, then double-click `install.bat` (or run `powershell -ExecutionPolicy Bypass -File .\install.ps1`).
 3. Launch OBS Studio. Installation is complete when **Tools → Gamecap Settings…** appears in the menu bar.
 
 <details>
 <summary>Manual installation & uninstall (Windows)</summary>
 
 - **Manual install**: Copy the `gamecap` folder into `C:\ProgramData\obs-studio\plugins\` (paste `%ProgramData%\obs-studio\plugins` in File Explorer). For portable-mode OBS, copy `gamecap\bin\64bit\*` into `<OBS>\obs-plugins\64bit\` and `gamecap\data\*` into `<OBS>\data\obs-plugins\gamecap\`.
-- **Uninstall**: Close OBS and run `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall` (or delete `C:\ProgramData\obs-studio\plugins\gamecap`). Settings and recordings are preserved.
+- **Uninstall**: Close OBS and run `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.ps1))) -Uninstall` (or delete `C:\ProgramData\obs-studio\plugins\gamecap`). Settings and recordings are preserved.
 
 </details>
 
 ### macOS
 
-1. Quit OBS Studio and extract the release zip archive.
-2. Run the installer script in Terminal (safe to re-run; automatically removes the macOS quarantine attribute):
+1. Quit OBS Studio.
+2. Install or update directly from GitHub in Terminal (safe to re-run; automatically removes the macOS quarantine attribute):
    ```bash
-   bash install.sh
-   # Optional: pre-configure server address
-   bash install.sh --server-url http://192.168.1.10:8080
+   curl -fsSL https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.sh | sh
    ```
+   With upload settings pre-configured (all arguments optional; re-running without them updates the plugin and keeps existing settings):
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.sh | sh -s -- \
+     --base-url http://192.168.1.10:8080 --token YOUR_TOKEN --contributor YOUR_NAME
+   ```
+   *(Also supports `--version`, `--plugin-root`, and `--uninstall`.)*
+
+   Or download and extract a release zip, then run `bash install.sh` inside the extracted folder.
 3. Launch OBS Studio and confirm **Tools → Gamecap Settings…** appears in the menu bar.
 4. Grant **Input Monitoring** permission so keyboard input can be captured:
    - Open **System Settings → Privacy & Security → Input Monitoring**
@@ -68,7 +77,7 @@ An OBS Studio plugin for frame-accurate gameplay video and keyboard/mouse input 
   ```bash
   xattr -dr com.apple.quarantine ~/Library/Application\ Support/obs-studio/plugins/gamecap.plugin
   ```
-- **Uninstall**: Quit OBS and run `bash install.sh --uninstall` (or delete `~/Library/Application Support/obs-studio/plugins/gamecap.plugin`). Settings and recordings are preserved.
+- **Uninstall**: Quit OBS and run `curl -fsSL https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.sh | sh -s -- --uninstall` (or delete `~/Library/Application Support/obs-studio/plugins/gamecap.plugin`). Settings and recordings are preserved.
 
 </details>
 
