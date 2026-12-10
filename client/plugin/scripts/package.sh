@@ -6,9 +6,11 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/mac-common.sh"
 
 dist="$plugin_dir/dist"
+repo_root="$(cd "$plugin_dir/../.." && pwd)"
 bundle="$dist/gamecap.plugin"
 [ -d "$bundle" ] || { echo "$bundle not found; build it first" >&2; exit 1; }
 [ -x "$bundle/Contents/MacOS/gamecap-uploader" ] || { echo "the bundle has no uploader; run build-uploader.sh and build.sh" >&2; exit 1; }
+[ -f "$repo_root/README.md" ] && [ -f "$repo_root/README.zh-CN.md" ] || { echo "README.md / README.zh-CN.md not found in $repo_root" >&2; exit 1; }
 
 archs="$(lipo -archs "$bundle/Contents/MacOS/gamecap")"
 case "$archs" in
@@ -21,6 +23,7 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 cp -R "$bundle" "$stage/gamecap.plugin"
 cp "$plugin_dir/scripts/INSTALL-macOS.txt" "$stage/INSTALL.txt"
+cp "$repo_root/README.md" "$repo_root/README.zh-CN.md" "$stage/"
 rm -f "$zip"
 # ditto keeps the executable bits; no resource forks or extended attributes.
 ditto -c -k --norsrc --noextattr "$stage" "$zip"

@@ -7,10 +7,13 @@
 #>
 $ErrorActionPreference = 'Stop'
 $pluginDir = Split-Path $PSScriptRoot -Parent
+$repoRoot = Split-Path (Split-Path $pluginDir -Parent) -Parent
 $dist = Join-Path $pluginDir 'dist'
 $dll = Join-Path $dist 'gamecap.dll'
 $uploader = Join-Path $pluginDir '..\uploader\dist\gamecap-uploader.exe'
-foreach ($f in $dll, $uploader) {
+$readmeEn = Join-Path $repoRoot 'README.md'
+$readmeZh = Join-Path $repoRoot 'README.zh-CN.md'
+foreach ($f in $dll, $uploader, $readmeEn, $readmeZh) {
     if (-not (Test-Path $f)) { throw "$f not found; build it first" }
 }
 
@@ -26,6 +29,7 @@ New-Item -ItemType Directory -Path $bin, $data | Out-Null
 Copy-Item $dll, $uploader $bin
 Copy-Item (Join-Path $pluginDir 'data\*') $data -Recurse
 Copy-Item (Join-Path $pluginDir 'scripts\INSTALL.txt') $stage
+Copy-Item $readmeEn, $readmeZh $stage
 
 $zipName = "gamecap-$version-windows-x64.zip"
 $zipLocal = Join-Path $env:TEMP $zipName
