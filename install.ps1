@@ -15,6 +15,7 @@ $prevErrorAction = $ErrorActionPreference
 $prevProgress = $ProgressPreference
 $ErrorActionPreference = 'Stop'
 $repo = 'sii-avalanche/gamecap'
+$defaultBaseUrl = 'http://117.135.59.65:10325'
 
 function Assert-ObsClosed {
     $obs = Get-Process -Name 'obs64', 'obs32' -ErrorAction SilentlyContinue
@@ -62,6 +63,7 @@ function Resolve-ConfigPath([string]$ObsDirPath) {
 function Update-GamecapConfig {
     param(
         [string]$ConfigPath,
+        [string]$DefaultBaseUrl,
         [bool]$SetBaseUrl,
         [string]$BaseUrlValue,
         [bool]$SetToken,
@@ -69,9 +71,6 @@ function Update-GamecapConfig {
         [bool]$SetContributor,
         [string]$ContributorValue
     )
-
-    $cfgDir = Split-Path -Path $ConfigPath -Parent
-    New-Item -ItemType Directory -Path $cfgDir -Force | Out-Null
 
     $obj = [ordered]@{}
     if (Test-Path $ConfigPath) {
@@ -87,15 +86,30 @@ function Update-GamecapConfig {
         }
     }
 
+    $changed = $false
+    $configuredUrl = $false
     if ($SetBaseUrl) {
         $obj['server_url'] = $BaseUrlValue
+        $changed = $true
+        $configuredUrl = $true
+    } elseif (-not $obj.Contains('server_url') -or [string]::IsNullOrWhiteSpace([string]$obj['server_url'])) {
+        $obj['server_url'] = $DefaultBaseUrl
+        $changed = $true
+        $configuredUrl = $true
     }
     if ($SetToken) {
         $obj['token'] = $TokenValue.Trim()
+        $changed = $true
     }
     if ($SetContributor) {
         $obj['nickname'] = $ContributorValue.Trim()
+        $changed = $true
     }
+
+    if (-not $changed) { return }
+
+    $cfgDir = Split-Path -Path $ConfigPath -Parent
+    New-Item -ItemType Directory -Path $cfgDir -Force | Out-Null
 
     $json = $obj | ConvertTo-Json -Depth 10
     $tmp = "$ConfigPath.tmp.$PID"
@@ -103,7 +117,7 @@ function Update-GamecapConfig {
     [System.IO.File]::WriteAllText($tmp, $json, $utf8NoBom)
     Move-Item -Path $tmp -Destination $ConfigPath -Force
 
-    if ($SetBaseUrl) {
+    if ($configuredUrl) {
         Write-Host "Configured server_url = $($obj['server_url']) in $ConfigPath"
     }
     if ($SetToken) {
@@ -286,17 +300,16 @@ try {
         throw 'Permission denied writing to OBS plugins directory. Re-run PowerShell as Administrator.'
     }
 
-    if ($hasBaseUrl -or $hasToken -or $hasContributor) {
-        $cfgPath = Resolve-ConfigPath $ObsDir
-        Update-GamecapConfig `
-            -ConfigPath $cfgPath `
-            -SetBaseUrl $hasBaseUrl `
-            -BaseUrlValue $normalizedBaseUrl `
-            -SetToken $hasToken `
-            -TokenValue $Token `
-            -SetContributor $hasContributor `
-            -ContributorValue $Contributor
-    }
+    $cfgPath = Resolve-ConfigPath $ObsDir
+    Update-GamecapConfig `
+        -ConfigPath $cfgPath `
+        -DefaultBaseUrl $defaultBaseUrl `
+        -SetBaseUrl $hasBaseUrl `
+        -BaseUrlValue $normalizedBaseUrl `
+        -SetToken $hasToken `
+        -TokenValue $Token `
+        -SetContributor $hasContributor `
+        -ContributorValue $Contributor
 
     Write-Host ''
     Write-Host 'Installation complete.'

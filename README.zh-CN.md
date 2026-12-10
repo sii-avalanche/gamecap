@@ -29,12 +29,12 @@ OBS Studio 游戏数据采集插件：在录制游戏画面的同时实现帧级
    ```powershell
    irm https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.ps1 | iex
    ```
-   同时预填上传配置（参数均可选；不带参数重跑即可升级插件并保留已有配置）：
+   同时预填上传配置（未配置时 `-BaseUrl` 默认为 `http://117.135.59.65:10325`；不带参数重跑即可升级插件并保留已有配置）：
    ```powershell
    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.ps1))) `
-     -BaseUrl http://192.168.1.10:8080 -Token YOUR_TOKEN -Contributor YOUR_NAME
+     -Token YOUR_TOKEN -Contributor YOUR_NAME
    ```
-   *（也支持 `-Version`、`-ObsDir "D:\Portable\OBS Studio"`、`-PluginRoot` 与 `-Uninstall`。）*
+   *（也支持 `-BaseUrl http://117.135.59.65:10325`、`-Version`、`-ObsDir "D:\Portable\OBS Studio"`、`-PluginRoot` 与 `-Uninstall`。）*
 
    或下载并解压发布压缩包，双击 `install.bat`（或在 PowerShell 中运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1`）。
 3. 启动 OBS Studio。菜单栏中出现 **工具 → Gamecap 设置…** 即表示安装成功。
@@ -54,12 +54,12 @@ OBS Studio 游戏数据采集插件：在录制游戏画面的同时实现帧级
    ```bash
    curl -fsSL https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.sh | sh
    ```
-   同时预填上传配置（参数均可选；不带参数重跑即可升级插件并保留已有配置）：
+   同时预填上传配置（未配置时 `--base-url` 默认为 `http://117.135.59.65:10325`；不带参数重跑即可升级插件并保留已有配置）：
    ```bash
    curl -fsSL https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.sh | sh -s -- \
-     --base-url http://192.168.1.10:8080 --token YOUR_TOKEN --contributor YOUR_NAME
+     --token YOUR_TOKEN --contributor YOUR_NAME
    ```
-   *（也支持 `--version`、`--plugin-root` 与 `--uninstall`。）*
+   *（也支持 `--base-url http://117.135.59.65:10325`、`--version`、`--plugin-root` 与 `--uninstall`。）*
 
    或下载并解压发布压缩包，在解压目录中运行 `bash install.sh`。
 3. 启动 OBS Studio，确认菜单栏出现 **工具 → Gamecap 设置…**。

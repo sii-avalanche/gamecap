@@ -2,6 +2,7 @@
 set -eu
 
 repo="sii-avalanche/gamecap"
+default_base_url="http://117.135.59.65:10325"
 plugin_root="$HOME/Library/Application Support/obs-studio/plugins"
 config_file="$HOME/Library/Application Support/obs-studio/plugin_config/gamecap/config.json"
 version="latest"
@@ -18,7 +19,7 @@ usage() {
 Usage: install.sh [options]
 
 Options:
-  --base-url URL        Configure server_url in Gamecap config.json (alias: --server-url)
+  --base-url URL        Configure server_url in Gamecap config.json (default: http://117.135.59.65:10325 if unset; alias: --server-url)
   --token TOKEN         Configure contributor token in Gamecap config.json
   --contributor NAME    Configure contributor nickname in Gamecap config.json (alias: --nickname)
   --version TAG         Install a specific release tag (default: latest)
@@ -232,53 +233,62 @@ tmp_dest=""
 
 echo "Installed Gamecap $tag to $dest"
 
-if [ "$has_base_url" -eq 1 ] || [ "$has_token" -eq 1 ] || [ "$has_contributor" -eq 1 ]; then
-	mkdir -p "$(dirname "$config_file")"
-	/usr/bin/perl -MEncode=decode -MJSON::PP -e '
-		use strict;
-		use warnings;
-		binmode STDOUT, ":encoding(UTF-8)";
-		my ($cfg_path, $has_url, $url, $has_tok, $tok, $has_nick, $nick) = @ARGV;
-		my $json = JSON::PP->new->utf8->pretty->canonical;
-		my $data = {};
-		if (-f $cfg_path) {
-			open my $fh, "<:raw", $cfg_path or die "failed to read $cfg_path: $!\n";
-			local $/;
-			my $raw = <$fh>;
-			close $fh;
-			if (defined $raw) {
-				$raw =~ s/^\xEF\xBB\xBF//;
-				if ($raw =~ /\S/) {
-					my $parsed = $json->decode($raw);
-					die "error: $cfg_path does not contain a JSON object\n" unless ref($parsed) eq "HASH";
-					$data = $parsed;
-				}
+mkdir -p "$(dirname "$config_file")"
+/usr/bin/perl -MEncode=decode -MJSON::PP -e '
+	use strict;
+	use warnings;
+	binmode STDOUT, ":encoding(UTF-8)";
+	my ($cfg_path, $default_url, $has_url, $url, $has_tok, $tok, $has_nick, $nick) = @ARGV;
+	my $json = JSON::PP->new->utf8->pretty->canonical;
+	my $data = {};
+	if (-f $cfg_path) {
+		open my $fh, "<:raw", $cfg_path or die "failed to read $cfg_path: $!\n";
+		local $/;
+		my $raw = <$fh>;
+		close $fh;
+		if (defined $raw) {
+			$raw =~ s/^\xEF\xBB\xBF//;
+			if ($raw =~ /\S/) {
+				my $parsed = $json->decode($raw);
+				die "error: $cfg_path does not contain a JSON object\n" unless ref($parsed) eq "HASH";
+				$data = $parsed;
 			}
 		}
-		if ($has_url) {
-			my $u = decode("UTF-8", $url);
-			$data->{server_url} = $u;
-			print "Configured server_url = $u in $cfg_path\n";
-		}
-		if ($has_tok) {
-			my $t = decode("UTF-8", $tok);
-			$t =~ s/^\s+|\s+$//g;
-			$data->{token} = $t;
-			print "Configured token in $cfg_path\n";
-		}
-		if ($has_nick) {
-			my $n = decode("UTF-8", $nick);
-			$n =~ s/^\s+|\s+$//g;
-			$data->{nickname} = $n;
-			print "Configured nickname = $n in $cfg_path\n";
-		}
+	}
+	my $changed = 0;
+	if ($has_url) {
+		my $u = decode("UTF-8", $url);
+		$data->{server_url} = $u;
+		$changed = 1;
+		print "Configured server_url = $u in $cfg_path\n";
+	} elsif (!defined($data->{server_url}) || $data->{server_url} !~ /\S/) {
+		my $u = decode("UTF-8", $default_url);
+		$data->{server_url} = $u;
+		$changed = 1;
+		print "Configured server_url = $u in $cfg_path\n";
+	}
+	if ($has_tok) {
+		my $t = decode("UTF-8", $tok);
+		$t =~ s/^\s+|\s+$//g;
+		$data->{token} = $t;
+		$changed = 1;
+		print "Configured token in $cfg_path\n";
+	}
+	if ($has_nick) {
+		my $n = decode("UTF-8", $nick);
+		$n =~ s/^\s+|\s+$//g;
+		$data->{nickname} = $n;
+		$changed = 1;
+		print "Configured nickname = $n in $cfg_path\n";
+	}
+	if ($changed) {
 		my $tmp = "$cfg_path.tmp.$$";
 		open my $out, ">:raw", $tmp or die "failed to write $tmp: $!\n";
 		print {$out} $json->encode($data);
 		close $out or die "failed to close $tmp: $!\n";
 		rename $tmp, $cfg_path or die "failed to replace $cfg_path: $!\n";
-	' "$config_file" "$has_base_url" "$base_url" "$has_token" "$token" "$has_contributor" "$contributor"
-fi
+	}
+' "$config_file" "$default_base_url" "$has_base_url" "$base_url" "$has_token" "$token" "$has_contributor" "$contributor"
 
 echo ""
 echo "Installation complete."

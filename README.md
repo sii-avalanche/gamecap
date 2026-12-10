@@ -29,12 +29,12 @@ An OBS Studio plugin for frame-accurate gameplay video and keyboard/mouse input 
    ```powershell
    irm https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.ps1 | iex
    ```
-   With upload settings pre-configured (all arguments optional; re-running without them updates the plugin and keeps existing settings):
+   With upload settings pre-configured (`-BaseUrl` defaults to `http://117.135.59.65:10325` when unset; re-running without arguments updates the plugin and keeps existing settings):
    ```powershell
    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.ps1))) `
-     -BaseUrl http://192.168.1.10:8080 -Token YOUR_TOKEN -Contributor YOUR_NAME
+     -Token YOUR_TOKEN -Contributor YOUR_NAME
    ```
-   *(Also supports `-Version`, `-ObsDir "D:\Portable\OBS Studio"`, `-PluginRoot`, and `-Uninstall`.)*
+   *(Also supports `-BaseUrl http://117.135.59.65:10325`, `-Version`, `-ObsDir "D:\Portable\OBS Studio"`, `-PluginRoot`, and `-Uninstall`.)*
 
    Or download and extract a release zip, then double-click `install.bat` (or run `powershell -ExecutionPolicy Bypass -File .\install.ps1`).
 3. Launch OBS Studio. Installation is complete when **Tools → Gamecap Settings…** appears in the menu bar.
@@ -54,12 +54,12 @@ An OBS Studio plugin for frame-accurate gameplay video and keyboard/mouse input 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.sh | sh
    ```
-   With upload settings pre-configured (all arguments optional; re-running without them updates the plugin and keeps existing settings):
+   With upload settings pre-configured (`--base-url` defaults to `http://117.135.59.65:10325` when unset; re-running without arguments updates the plugin and keeps existing settings):
    ```bash
    curl -fsSL https://raw.githubusercontent.com/sii-avalanche/gamecap/main/install.sh | sh -s -- \
-     --base-url http://192.168.1.10:8080 --token YOUR_TOKEN --contributor YOUR_NAME
+     --token YOUR_TOKEN --contributor YOUR_NAME
    ```
-   *(Also supports `--version`, `--plugin-root`, and `--uninstall`.)*
+   *(Also supports `--base-url http://117.135.59.65:10325`, `--version`, `--plugin-root`, and `--uninstall`.)*
 
    Or download and extract a release zip, then run `bash install.sh` inside the extracted folder.
 3. Launch OBS Studio and confirm **Tools → Gamecap Settings…** appears in the menu bar.
