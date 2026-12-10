@@ -1,141 +1,149 @@
-# server
+# Gamecap Server
 
-接收上传进程送来的会话，校验后存盘，边收边导出成可以播放的形式，并把完成的会话转换成 [Lumine2-data](https://huggingface.co/datasets/LumineResearch/Lumine2-data) 的格式。同一个 Python 项目里还有读取、校验、聚合会话的命令行工具。
+**English** | [简体中文](README.zh-CN.md)
 
-## 运行
+Ingestion, validation, and export server for Gamecap recordings. It receives segmented uploads from multiple recording machines concurrently, generates playable incremental exports while recordings are still in progress, verifies frame-to-video alignment upon completion, and converts finished sessions to the [Lumine2-data](https://huggingface.co/datasets/LumineResearch/Lumine2-data) layout. The same Python package also provides offline CLI tools for local sessions.
 
-需要 [uv](https://docs.astral.sh/uv/)，Python 和依赖由它安装：
+---
+
+## Quick Start
+
+Requires Python >= 3.10 and [uv](https://docs.astral.sh/uv/):
 
 ```bash
 cd server
-uv run gamecap-server --data /srv/gamecap --port 8080
+uv sync --frozen
+uv run --no-sync gamecap-server --data /srv/gamecap --port 8080
 ```
 
-然后在每台录制机的 OBS 里，把"工具 → Gamecap 设置…"的"服务器地址"填成 `http://<这台机器的地址>:8080`。
+Configure each recording machine's OBS plugin under **Tools → Gamecap Settings… → Server address** with `http://<server-address>:8080`.
 
-| 参数 | 默认 | 含义 |
+> [!CAUTION]
+> - **No built-in authentication**: Any client able to reach this port can upload data. Deploy only on a trusted network or behind an access-controlled proxy.
+> - **Single-process only**: Session locks and job queues are held in process memory. Never run multiple server processes or container replicas against the same `--data` directory.
+
+---
+
+## CLI Options
+
+| Flag | Default | Description |
 |---|---|---|
-| `--data` | 必填 | 存放会话的目录 |
-| `--host` | `0.0.0.0` | 监听地址 |
-| `--port` | `8080` | 监听端口 |
-| `--export-dir` | `<data>/exports/lumine` | Lumine2 格式的导出位置 |
-| `--no-export` | | 只存储和校验，不转换 |
-| `--no-partial-export` | | 会话完成后才导出，不在接收过程中逐段导出 |
-| `--workers` | CPU 核数，最多 4 | 同时处理多少个会话新到的段 |
-| `--finish-workers` | 1 | 同时校验并合成多少个已完成的会话 |
-| `--min-free-gb` | 5 | 磁盘剩余空间低于这个值时拒收上传，并暂缓导出 |
+| `--data` | *(required)* | Root directory for stored raw sessions |
+| `--host` | `0.0.0.0` | Bind address |
+| `--port` | `8080` | Bind port |
+| `--export-dir` | `<data>/exports/lumine` | Output directory for exported Lumine2 datasets |
+| `--no-export` | `false` | Store and validate sessions only; disable all exports |
+| `--no-partial-export` | `false` | Export only after session completion (disable live segment-by-segment HLS export) |
+| `--workers` | `min(cpu_count, 4)` | Concurrent worker processes for incremental segment exports |
+| `--finish-workers` | `1` | Concurrent worker processes for final session validation and MP4 merging |
+| `--min-free-gb` | `5.0` | Minimum free disk space (GiB); below this threshold, uploads return `507` and exports pause |
 
-**目前没有鉴权**，任何能访问这个端口的人都能上传。只应在可信网络里使用。
+---
 
-## 存储布局
+## Storage Layout
 
-```
+```text
 <data>/
   sessions/<session_id>/
     meta.json, manifest.json
     seg_00000.json / .frames / .events
-    2026-12-10 01-48-56.mkv            视频，文件名沿用录制端的
-    server.json                        归属、每段的校验和、校验报告、导出结果
-    .upload/                           接收中的文件，会话完成后清除
-  exports/lumine/<游戏的可执行文件名>/
-    <session_id>.mp4                            会话完成后的最终文件
+    2026-12-10 01-48-56.mkv             # Segment video (original client filename)
+    server.json                         # Ownership, digests, validation & export status
+    .upload/                            # In-flight uploads (removed on completion)
+
+<export-dir>/
+  <game>/
+    <session_id>.mp4                    # Final merged video (no re-encoding)
     <session_id>.macroEvents.jsonl
     <session_id>.mouseMoveToMacroEvents.jsonl
-    <session_id>.m3u8                           接收过程中的播放列表，完成后删除
-    <session_id>.parts/                         播放列表引用的分段，完成后删除
+    <session_id>.m3u8                   # Temporary HLS playlist during upload (removed on finish)
+    <session_id>.parts/                 # Temporary CMAF segments during upload (removed on finish)
 ```
 
-会话目录和录制端本机的布局相同（见 [docs/data-format.md](../docs/data-format.md)），所以下面的工具对两边都能用。原始数据是唯一的事实来源，导出文件随时可以重新生成。
+- **Single source of truth**: Stored raw sessions use the exact same directory format as local recordings (see [docs/data-format.md](../docs/data-format.md)). Exports can be regenerated at any time.
+- **Game folder naming**:
+  - **Windows**: Named after the game's executable stem (e.g. `yuanshen.exe` → `yuanshen/`), falling back to window title if unavailable.
+  - **macOS**: Named after the application name (e.g. `Baba Is You` → `baba_is_you/`), since macOS executables are often named after the underlying engine.
 
-## 接收过程中做什么
+---
 
-每封存一段，就把这个会话的导出延长一段，录制还没结束时就能播放和读取已经到达的部分：
+## Processing Pipeline
 
-1. **这一段写成一个分段文件**，放在 `<session_id>.parts/` 下。不重新编码；时间戳接在会话的统一时间轴上，第 n 帧不管落在哪一段都在 n / 帧率 秒。分段写完后不再改动。
-2. **重写两个事件文件**，内容是目前所有已到达段的事件。
-3. **替换播放列表** `<session_id>.m3u8`，它按顺序列出目前所有分段。
+### 1. Incremental Export During Upload (HLS)
 
-事件文件和播放列表都是先写临时文件再改名，读的人要么看到旧版本，要么看到新版本。每一版播放列表都是一个完整的视频（HLS 的点播列表，带结束标记），内容是上一版的延长，不是直播流。
+Unless `--no-partial-export` is set, every sealed segment extends a playable preview immediately:
 
-播放列表可以直接交给 ffmpeg 或基于它的读取库当作一个视频读；浏览器里 Safari 能直接播，其他浏览器需要 hls.js。分段是分片 MP4（CMAF），每一段的工作量只和这一段的大小有关，和会话已经多长无关。
+1. Remuxes the segment into a fragmented MP4 (CMAF) chunk under `<session_id>.parts/` without re-encoding, placed on the session's unified `n / fps` timeline and sharing a single `init-*.mp4` header across segments.
+2. Atomically rewrites both event JSONL files covering all segments received so far.
+3. Atomically replaces `<session_id>.m3u8` (an HLS VOD playlist listing keyframe-aligned byte-range fragments of at least 2 seconds each, so playback start and seeking fetch only one GOP instead of an entire 60-second part).
 
-几点说明：
+Notes:
+- Playlists are directly readable by `ffmpeg`, PyAV, Safari, and `hls.js`. Each segment's work is `O(segment size)`, independent of total session length.
+- Segments are exported strictly in order. If a segment cannot be exported (e.g. missing video), incremental export stops there (recorded in `server.json` under `partial.failed`), while final validation and export still run on completion.
+- Reading B-frame HLS playlists via `ffmpeg` may show a constant 1–2 frame display shift (not present in browsers or the final MP4); audio at part boundaries may have a sub-packet gap (~10 ms).
 
-- 分段按顺序导出。某一段导不出来（比如它的视频没传上来）时，导出停在它前面，原因记在 `server.json` 的 `partial.failed` 里，不会反复重试；会话完成后的校验和最终导出照常进行。
-- 短时间内到了好几段时只处理一次，不会一段一段地补做。
-- 用 ffmpeg 读播放列表时，带 B 帧的视频整体会晚一两帧显示，帧的顺序和间隔不受影响。浏览器和最终的 MP4 没有这个偏移。
-- 分段之间的音频可能有不到半个音频包（约 10 毫秒）的空隙。
+### 2. Completion, Validation & Final Export
 
-## 会话完成后做什么
+Once the client calls `POST /api/v1/sessions/{sid}/complete`:
 
-上传进程确认会话后，后台任务依次执行：
+1. **Validation**: Verifies video frame counts against `.frames` logs, segment PTS/CTS continuity, keyframe starts, and event timestamp bounds. Results are written to `server.json`; failing sessions are flagged rather than discarded.
+   - A 1–2 frame discrepancy on the final segment (due to OBS muxer stop timing) is tolerated, recorded in `validation.tail_diff`, and trimmed to the overlapping frame range during export.
+2. **Final Export**: Losslessly merges all video segments into `<session_id>.mp4` (stream copy, exact `n / fps` timestamps), writes final JSONL event files, and removes temporary `.m3u8` and `.parts/`.
+3. **Restart Recovery**: On startup, the server automatically resumes unfinished work—pending segments for active sessions, unvalidated finished sessions, and validated-but-unexported sessions. Failed exports are not retried automatically.
 
-1. **校验**：帧记录数与视频实际帧数一致、段与段首尾相接、每段从关键帧开始、事件落在所属段的时间范围内。结果写进 `server.json`，有问题的会话标记为未通过，但数据照常保留。
-2. **导出**：把各段视频无损拼成一个 MP4，把事件转成 Lumine2 的两个 JSONL。MP4 就位后删除这个会话的播放列表和分段。
+---
 
-导出目录按游戏的可执行文件名命名（`yuanshen.exe` 的会话在 `yuanshen/` 下），不用窗口标题：标题会随语言和版本变化。读不到可执行文件名时才退回到标题。macOS 上录的会话按应用名称命名（`Baba Is You` 的会话在 `baba_is_you/` 下），因为那里的可执行文件常常是引擎的名字。
+## Concurrency & Durability
 
-录制停止的瞬间，最后一段的视频和帧记录偶尔会差一两帧（原因见 [docs/data-format.md](../docs/data-format.md)）。这种会话校验仍算通过，差值记在 `validation.tail_diff` 和会话摘要的 `tail_diff` 里，导出时只保留两边都有的帧。
+- **Streaming disk writes**: Incoming upload chunks are streamed directly to disk rather than buffered in memory, keeping RAM usage flat as concurrent uploaders scale. Interrupted uploads retain received bytes and resume from the server-reported offset.
+- **Process isolation**: Segment exports, validation, and final merges execute in isolated child processes so a malformed media file crashing `libav` cannot bring down the server or affect other sessions.
+- **Separate worker pools**: Per-session work is serialized to preserve order while different sessions run in parallel (`--workers`). Long final merges run in a separate queue (`--finish-workers`) so they do not block incoming segments.
+- **Durable sealing**: Segment files and metadata are `fsync`'d to disk before returning `204` to the uploader, guaranteeing data safety before the client deletes local copies after its retention period.
+- **Disk-space protection**: When free space drops below `--min-free-gb`, uploads are rejected with HTTP `507` (clients retry safely later) and exports are deferred and retried every 10 minutes once space recovers.
 
-server 重启时会补做上次没做完的步骤：接收中的会话补导出还没处理的段，没校验的补校验，校验过但没导出的只补导出。导出出错的会话不会自动重试。
+---
 
-## 并发
-
-接收上传和处理文件是分开的：
-
-- **接收上传**在 server 进程里并发进行，不同会话互不等待。
-- **处理文件**（导出分段、校验、合成）每一件都在单独的进程里做。读视频用的库遇到损坏的文件可能崩溃，这样崩掉的只是那一个进程，server 和其他会话不受影响。
-- **同一个会话**同一时间只处理一件事，保证顺序；不同会话并行，数量由 `--workers` 决定。
-- **已完成会话的校验和合成**单独排队，数量由 `--finish-workers` 决定。合成一个很长的录制要读写它的全部数据，单独排队是为了不让它挡住其他机器正在到达的段。
-
-## 看 server 跟不跟得上
-
-`GET /api/v1/sessions` 里有三处可以看：
-
-- `jobs`：正在等待和正在处理的任务数，以及等得最久的任务已经等了多少秒（`oldest_waiting_s`）。这个数持续变大，说明处理进程不够用，可以调大 `--workers`。
-- 每个会话的 `pending_segments`：已经收到、但还没进播放列表的段数；`partial_segments` 是已经可以播放的段数。
-- `disk`：存放会话的磁盘还剩多少空间，以及是否还在接收上传。
-
-`GET /healthz` 也带磁盘的这几项，适合接到监控上。
-
-## 数据不丢的保证
-
-- **确认之前先落盘。** server 告诉上传进程"这一段收到了"之前，会把这一段的文件和记录强制写到磁盘上。录制机在确认之后几分钟就会删除本地副本，所以这一步不能只停留在内存里。
-- **磁盘快满时拒收。** 剩余空间低于 `--min-free-gb` 时，上传的数据块会被拒绝（状态码 507）。上传进程把它当成普通的失败，文件留在录制机上，稍后重试，有空间后从断点续传。
-- **导出等空间。** 导出目录空间不足时不会开始导出，也不会把这一段记成失败；server 每 10 分钟重新检查一次，有空间后自动补上。
-- **上传的数据直接写盘。** 数据块边收边写，不在内存里攒，同时上传的机器再多，内存占用也不随之增加。连接中途断开时已经收到的部分保留，上传进程会先问 server 收到了多少，再从那里接着传。
-
-server 只能起一个进程：会话的锁和任务队列都在进程内存里，两个进程指向同一个 `--data` 会互相干扰。
-
-## 导出格式与原数据集的差异
-
-文件命名、字段、键码、时间单位都按 Lumine2-data 的说明生成。有三处无法通过转换消除：
-
-- **没有按键自动重复**。Lumine2 的数据里按住一个键会有一连串重复的按下事件，我们每次按下只有一条。
-- **只有游戏在前台时才有输入**。失去焦点时，导出会给所有按住的键和鼠标键补一条抬起；回到游戏时仍按着的键补一条按下，保证事件流自身一致。
-- **光标绝对坐标只在光标可见时有**（菜单界面），已从游戏窗口尺寸换算到视频分辨率。Lumine2 是全程记录屏幕坐标。
-
-视频方面，时间戳按帧记录重建，第 n 帧精确位于 n/60 秒；不重新编码，码率和编码参数保持录制时的原样。
-
-## 命令行工具
+## Monitoring & Query Endpoints
 
 ```bash
-uv run gamecap-verify <会话目录>                 # 一致性检查
-uv run gamecap-aggregate <会话目录> -o out.jsonl  # 每帧一条记录
-uv run gamecap-export-lumine <会话目录> <输出目录> # 单独导出一个会话
+curl http://localhost:8080/healthz                      # Liveness & disk status
+curl http://localhost:8080/api/v1/sessions              # All sessions, job queue & disk status
+curl http://localhost:8080/api/v1/sessions/<session_id> # Full detail for one session
 ```
 
-## 查询
+Key operational indicators in `GET /api/v1/sessions`:
+- `jobs`: Queued and active counts for `advance` (incremental) and `finish` (final), plus `oldest_waiting_s`. Sustained growth in `oldest_waiting_s` indicates `--workers` should be increased.
+- Per-session `pending_segments` / `partial_segments`: Export lag for active recordings.
+- `disk`: `free_bytes`, `min_free_bytes`, and `accepting_uploads` (also exposed at `GET /healthz`).
+
+---
+
+## Lumine2-data Format Differences
+
+Exports follow the [Lumine2-data](https://huggingface.co/datasets/LumineResearch/Lumine2-data) schema (filenames, fields, Windows virtual-key codes, millisecond timestamps). Three capture-level differences cannot be removed by conversion:
+
+- **No key auto-repeat**: Holding a key records a single press event rather than repeated OS auto-repeat events.
+- **Foreground-only input**: On focus loss, synthetic release events are emitted for held keys/buttons; on focus return, synthetic presses restore still-held inputs to keep the stream consistent.
+- **Cursor visibility**: Absolute cursor coordinates are recorded only when the cursor is visible (e.g. menus), scaled from game window dimensions to video resolution.
+
+Video frames are never re-encoded; bitrate and codec parameters remain identical to the original OBS recording, with timestamps rebuilt to exact `n / fps`.
+
+---
+
+## Offline CLI Tools & Testing
+
+All tools operate directly on either local or server-stored session directories:
 
 ```bash
-curl http://localhost:8080/api/v1/sessions                # 所有会话的摘要
-curl http://localhost:8080/api/v1/sessions/<session_id>   # 单个会话的详情
+uv run gamecap-verify <session_dir> [--strict-tail]   # Consistency & video frame count check
+uv run gamecap-aggregate <session_dir> -o out.jsonl   # Per-frame aggregated JSONL
+uv run gamecap-export-lumine <session_dir> <out_dir>  # Standalone Lumine2 export
 ```
 
-## 测试
+Run the test suite (synthesizes real encoded videos and tests upload, validation, and export end-to-end):
 
 ```bash
 uv run pytest
 ```
 
-测试会用真实的编码器生成小段视频，再走一遍上传、校验、导出的完整流程。协议本身见 [docs/upload-protocol.md](../docs/upload-protocol.md)。
+For wire-level specifications, see [docs/upload-protocol.md](../docs/upload-protocol.md) and [docs/data-format.md](../docs/data-format.md).

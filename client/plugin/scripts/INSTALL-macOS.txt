@@ -6,6 +6,18 @@ Gamecap for OBS Studio (macOS)
   macOS 12.5 or newer, OBS Studio 31 or newer. Apple silicon and Intel.
 
 安装 / Install
+  推荐（脚本自动安装，支持重复运行升级/重装，自动去除隔离标记）：
+    1. 退出 OBS 并解压本压缩包。
+    2. 在"终端"进入解压目录运行：bash install.sh
+       卸载：bash install.sh --uninstall
+    3. 启动 OBS，按下方第 5 步开启"输入监控"权限并重启 OBS。
+  Recommended (idempotent installer script; removes quarantine automatically):
+    1. Quit OBS and extract this archive.
+    2. In Terminal inside the extracted folder, run: bash install.sh
+       Uninstall: bash install.sh --uninstall
+    3. Start OBS, then grant Input Monitoring permission (step 5 below) and restart OBS.
+
+  手动安装 / Manual install:
   1. 退出 OBS。
      Quit OBS.
   2. 把本压缩包里的 gamecap.plugin 整个复制到：

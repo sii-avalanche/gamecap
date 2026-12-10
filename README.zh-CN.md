@@ -24,47 +24,53 @@ OBS Studio 游戏数据采集插件：在录制游戏画面的同时实现帧级
 
 ### Windows
 
-1. 关闭 OBS Studio。
-2. 将发布压缩包中的 `gamecap` 文件夹完整复制到以下目录：
-   ```text
-   C:\ProgramData\obs-studio\plugins\
-   ```
-   *（可在文件资源管理器地址栏直接粘贴 `%ProgramData%\obs-studio\plugins` 打开；若 `plugins` 文件夹不存在请手动新建。）*
-
-   复制完成后的目录结构应为：
-   ```text
-   C:\ProgramData\obs-studio\plugins\gamecap\bin\64bit\gamecap.dll
-   C:\ProgramData\obs-studio\plugins\gamecap\bin\64bit\gamecap-uploader.exe
-   C:\ProgramData\obs-studio\plugins\gamecap\data\locale\...
-   ```
+1. 关闭 OBS Studio，并解压发布压缩包。
+2. 运行安装脚本（支持幂等重复执行，升级或修复重装直接再跑一遍即可）：
+   - **直接双击 `install.bat`** *（若提示权限不足，右键 `install.bat` → **以管理员身份运行**）*，或
+   - 在 PowerShell 中执行：
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File .\install.ps1
+     # 可选：同时预填服务器地址，或安装到便携版 OBS
+     powershell -ExecutionPolicy Bypass -File .\install.ps1 -ServerUrl http://192.168.1.10:8080
+     powershell -ExecutionPolicy Bypass -File .\install.ps1 -ObsDir "D:\Portable\OBS Studio"
+     ```
 3. 启动 OBS Studio。菜单栏中出现 **工具 → Gamecap 设置…** 即表示安装成功。
 
-> [!NOTE]
-> 上述目录与 OBS 的安装路径无关。如使用**便携模式 OBS**，请将 `gamecap\bin\64bit\` 中的文件复制到 `<OBS>\obs-plugins\64bit\`，将 `gamecap\data\` 中的内容复制到 `<OBS>\data\obs-plugins\gamecap\`。
-> 卸载时关闭 OBS 并删除 `gamecap` 文件夹即可。
+<details>
+<summary>手动安装与卸载（Windows）</summary>
+
+- **手动安装**：将 `gamecap` 文件夹复制到 `C:\ProgramData\obs-studio\plugins\`（资源管理器地址栏粘贴 `%ProgramData%\obs-studio\plugins`）。便携模式 OBS 请将 `gamecap\bin\64bit\*` 复制到 `<OBS>\obs-plugins\64bit\`，将 `gamecap\data\*` 复制到 `<OBS>\data\obs-plugins\gamecap\`。
+- **卸载**：关闭 OBS 后执行 `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall`（或手动删除 `C:\ProgramData\obs-studio\plugins\gamecap`），配置与历史录像会被保留。
+
+</details>
 
 ### macOS
 
-1. 退出 OBS Studio。
-2. 将发布压缩包中的 `gamecap.plugin` 复制到以下目录：
-   ```text
-   ~/Library/Application Support/obs-studio/plugins/
-   ```
-   *（在访达中按 `Shift + Command + G` 粘贴上述路径即可打开；若 `plugins` 文件夹不存在请手动新建。）*
-3. 插件未经 Apple 公证，需移除系统隔离属性（否则 OBS 无法加载）。在「终端」执行：
+1. 退出 OBS Studio，并解压发布压缩包。
+2. 在「终端」进入解压目录运行安装脚本（支持幂等重复执行，会自动移除系统隔离属性）：
    ```bash
-   xattr -dr com.apple.quarantine ~/Library/Application\ Support/obs-studio/plugins/gamecap.plugin
+   bash install.sh
+   # 可选：同时预填服务器地址
+   bash install.sh --server-url http://192.168.1.10:8080
    ```
-4. 启动 OBS Studio，确认菜单栏出现 **工具 → Gamecap 设置…**。
-5. 授予 **输入监控** 权限，否则无法采集键盘输入：
+3. 启动 OBS Studio，确认菜单栏出现 **工具 → Gamecap 设置…**。
+4. 授予 **输入监控** 权限，否则无法采集键盘输入：
    - 打开 **系统设置 → 隐私与安全性 → 输入监控**
    - 开启 **OBS** 的开关
    - **重新启动 OBS Studio**
 
    *（可在 **工具 → Gamecap 设置…** 的「输入监控权限」一栏查看当前授权状态。）*
 
-> [!NOTE]
-> 卸载时退出 OBS 并删除 `~/Library/Application Support/obs-studio/plugins/gamecap.plugin` 即可。
+<details>
+<summary>手动安装与卸载（macOS）</summary>
+
+- **手动安装**：将 `gamecap.plugin` 复制到 `~/Library/Application Support/obs-studio/plugins/`，再执行：
+  ```bash
+  xattr -dr com.apple.quarantine ~/Library/Application\ Support/obs-studio/plugins/gamecap.plugin
+  ```
+- **卸载**：退出 OBS 后执行 `bash install.sh --uninstall`（或手动删除 `~/Library/Application Support/obs-studio/plugins/gamecap.plugin`），配置与历史录像会被保留。
+
+</details>
 
 ---
 

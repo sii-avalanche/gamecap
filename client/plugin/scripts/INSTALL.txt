@@ -6,6 +6,20 @@ Gamecap for OBS Studio
   Windows 10/11 64-bit, OBS Studio 31 or newer.
 
 安装 / Install
+  推荐（脚本自动安装，支持重复运行升级/重装）：
+    1. 关闭 OBS 并解压本压缩包。
+    2. 双击 install.bat（若提示权限不足，右键以管理员身份运行）。
+       或命令行：powershell -ExecutionPolicy Bypass -File .\install.ps1
+       卸载：    powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
+    3. 启动 OBS。"工具"菜单里出现两项 Gamecap 就说明装好了。
+  Recommended (idempotent installer script):
+    1. Close OBS and extract this archive.
+    2. Double-click install.bat (or Run as administrator if prompted).
+       CLI:       powershell -ExecutionPolicy Bypass -File .\install.ps1
+       Uninstall: powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
+    3. Start OBS. Two "Gamecap" entries in the Tools menu mean it is installed.
+
+  手动安装 / Manual install:
   1. 关闭 OBS。
      Close OBS.
   2. 把本压缩包里的 gamecap 文件夹整个复制到：

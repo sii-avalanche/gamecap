@@ -131,4 +131,4 @@ Input capture, focus tracking, settings UI, and automatic scene setup depend on 
 - **Release** ([`.github/workflows/release.yml`](../.github/workflows/release.yml)):
   1. Update `GAMECAP_VERSION` in `client/plugin/src/obs/version.h` (and matching version strings) and commit.
   2. Create and push a matching tag (e.g. `git tag v0.2.1 && git push origin v0.2.1`).
-  3. The workflow builds and attaches `gamecap-<version>-windows-x64.zip` and `gamecap-<version>-macos-universal.zip` (each containing the plugin, uploader, `INSTALL.txt`, `README.md`, and `README.zh-CN.md`). Release fails if the tag does not match `version.h`.
+  3. The workflow builds and attaches `gamecap-<version>-windows-x64.zip` and `gamecap-<version>-macos-universal.zip` (each containing the plugin, uploader, idempotent installer script(s), `INSTALL.txt`, `README.md`, and `README.zh-CN.md`). Release fails if the tag does not match `version.h`.

@@ -24,47 +24,53 @@ An OBS Studio plugin for frame-accurate gameplay video and keyboard/mouse input 
 
 ### Windows
 
-1. Close OBS Studio.
-2. Copy the `gamecap` folder from the release archive into:
-   ```text
-   C:\ProgramData\obs-studio\plugins\
-   ```
-   *(Paste `%ProgramData%\obs-studio\plugins` into the File Explorer address bar; create the `plugins` folder if it does not exist.)*
-
-   Verify the resulting layout:
-   ```text
-   C:\ProgramData\obs-studio\plugins\gamecap\bin\64bit\gamecap.dll
-   C:\ProgramData\obs-studio\plugins\gamecap\bin\64bit\gamecap-uploader.exe
-   C:\ProgramData\obs-studio\plugins\gamecap\data\locale\...
-   ```
+1. Close OBS Studio and extract the release zip archive.
+2. Run the installer script (safe to re-run for upgrades or repairs):
+   - **Double-click `install.bat`** *(if prompted for permissions, right-click `install.bat` → **Run as administrator**)*, or
+   - Run in PowerShell:
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File .\install.ps1
+     # Optional: pre-configure server address or install into portable OBS
+     powershell -ExecutionPolicy Bypass -File .\install.ps1 -ServerUrl http://192.168.1.10:8080
+     powershell -ExecutionPolicy Bypass -File .\install.ps1 -ObsDir "D:\Portable\OBS Studio"
+     ```
 3. Launch OBS Studio. Installation is complete when **Tools → Gamecap Settings…** appears in the menu bar.
 
-> [!NOTE]
-> This path works regardless of where OBS is installed. For **portable-mode OBS**, copy files from `gamecap\bin\64bit\` into `<OBS>\obs-plugins\64bit\` and contents of `gamecap\data\` into `<OBS>\data\obs-plugins\gamecap\`.
-> To uninstall, close OBS and delete the `gamecap` folder.
+<details>
+<summary>Manual installation & uninstall (Windows)</summary>
+
+- **Manual install**: Copy the `gamecap` folder into `C:\ProgramData\obs-studio\plugins\` (paste `%ProgramData%\obs-studio\plugins` in File Explorer). For portable-mode OBS, copy `gamecap\bin\64bit\*` into `<OBS>\obs-plugins\64bit\` and `gamecap\data\*` into `<OBS>\data\obs-plugins\gamecap\`.
+- **Uninstall**: Close OBS and run `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall` (or delete `C:\ProgramData\obs-studio\plugins\gamecap`). Settings and recordings are preserved.
+
+</details>
 
 ### macOS
 
-1. Quit OBS Studio.
-2. Copy `gamecap.plugin` from the release archive into:
-   ```text
-   ~/Library/Application Support/obs-studio/plugins/
-   ```
-   *(In Finder, press `Shift + Command + G` and paste the path; create the `plugins` folder if it does not exist.)*
-3. Remove the macOS quarantine attribute (the plugin is not Apple-notarized, so OBS will not load it otherwise). Run in Terminal:
+1. Quit OBS Studio and extract the release zip archive.
+2. Run the installer script in Terminal (safe to re-run; automatically removes the macOS quarantine attribute):
    ```bash
-   xattr -dr com.apple.quarantine ~/Library/Application\ Support/obs-studio/plugins/gamecap.plugin
+   bash install.sh
+   # Optional: pre-configure server address
+   bash install.sh --server-url http://192.168.1.10:8080
    ```
-4. Launch OBS Studio and confirm **Tools → Gamecap Settings…** appears in the menu bar.
-5. Grant **Input Monitoring** permission so keyboard input can be captured:
+3. Launch OBS Studio and confirm **Tools → Gamecap Settings…** appears in the menu bar.
+4. Grant **Input Monitoring** permission so keyboard input can be captured:
    - Open **System Settings → Privacy & Security → Input Monitoring**
    - Enable **OBS**
    - **Restart OBS Studio**
 
    *(You can check the permission status under the **Input Monitoring** row inside **Tools → Gamecap Settings…**.)*
 
-> [!NOTE]
-> To uninstall, quit OBS and delete `~/Library/Application Support/obs-studio/plugins/gamecap.plugin`.
+<details>
+<summary>Manual installation & uninstall (macOS)</summary>
+
+- **Manual install**: Copy `gamecap.plugin` into `~/Library/Application Support/obs-studio/plugins/` and run:
+  ```bash
+  xattr -dr com.apple.quarantine ~/Library/Application\ Support/obs-studio/plugins/gamecap.plugin
+  ```
+- **Uninstall**: Quit OBS and run `bash install.sh --uninstall` (or delete `~/Library/Application Support/obs-studio/plugins/gamecap.plugin`). Settings and recordings are preserved.
+
+</details>
 
 ---
 
