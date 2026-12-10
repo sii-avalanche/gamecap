@@ -48,7 +48,7 @@ uv run gamecap-server --data /srv/gamecap --port 8080
 1. **校验**：帧记录数与视频实际帧数一致、段与段首尾相接、每段从关键帧开始、事件落在所属段的时间范围内。结果写进 `server.json`，有问题的会话标记为未通过，但数据照常保留。
 2. **导出**：把各段视频无损拼成一个 MP4，把事件转成 Lumine2 的两个 JSONL。
 
-导出目录按游戏的可执行文件名命名（`yuanshen.exe` 的会话在 `yuanshen/` 下），不用窗口标题：标题会随语言和版本变化。读不到可执行文件名时才退回到标题。
+导出目录按游戏的可执行文件名命名（`yuanshen.exe` 的会话在 `yuanshen/` 下），不用窗口标题：标题会随语言和版本变化。读不到可执行文件名时才退回到标题。macOS 上录的会话按应用名称命名（`Baba Is You` 的会话在 `baba_is_you/` 下），因为那里的可执行文件常常是引擎的名字。
 
 录制停止的瞬间，最后一段的视频和帧记录偶尔会差一两帧（原因见 [docs/data-format.md](../docs/data-format.md)）。这种会话校验仍算通过，差值记在 `validation.tail_diff` 和会话摘要的 `tail_diff` 里，导出时只保留两边都有的帧。
 

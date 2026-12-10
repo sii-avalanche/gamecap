@@ -64,15 +64,22 @@ def lumine_key_code(e: gr.Event) -> int:
 
 
 def game_folder_name(session: gr.Session) -> str:
-    """Folder a session is exported into: the game's executable name.
+    """Folder a session is exported into, named after the game.
 
-    The executable name stays the same from one recording to the next. A
-    window title does not (language, version or frame rate in the title), so
-    it is only the fallback.
+    Windows: the executable name. It stays the same from one recording to
+    the next; a window title does not (language, version or frame rate in
+    the title), so that is only the fallback.
+
+    macOS: the application name, which is what "title" holds there and is as
+    stable as the executable name. The executable is the fallback: it is
+    often named after the engine ("Chowdren", "UnityPlayer"), not the game.
     """
     targets = session.meta.get("targets") or []
     target = targets[0] if targets else {}
-    for raw in (Path(target.get("exe") or "").stem, target.get("title") or ""):
+    names = [Path(target.get("exe") or "").stem, target.get("title") or ""]
+    if session.meta.get("platform") == "macos":
+        names.reverse()
+    for raw in names:
         # \w keeps letters of any script, so a non-Latin name survives.
         name = re.sub(r"\W+", "_", raw.lower()).strip("_")
         if name:

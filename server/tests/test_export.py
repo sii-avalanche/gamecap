@@ -105,9 +105,9 @@ def test_lumine_key_code_mapping():
 
 
 def test_game_folder_name():
-    def name(*targets):
+    def name(*targets, platform="windows"):
         session = gr.Session.__new__(gr.Session)
-        session.meta = {"targets": list(targets)}
+        session.meta = {"targets": list(targets), "platform": platform}
         return export_lumine.game_folder_name(session)
 
     # The executable, not the title: titles change with language and version.
@@ -119,6 +119,10 @@ def test_game_folder_name():
     assert name({"title": "Test Game: Deluxe"}) == "test_game_deluxe"
     assert name({"exe": "", "title": "™ ::"}) == "unknown"
     assert name() == "unknown"
+    # macOS: the application name; executables are often named after the engine.
+    mac = {"exe": "chowdren", "title": "Baba Is You", "class": "Baba Is You"}
+    assert name(mac, platform="macos") == "baba_is_you"
+    assert name({"exe": "chowdren", "title": ""}, platform="macos") == "chowdren"
 
 
 @pytest.mark.parametrize("tail", [1, -1, 2, -2])
