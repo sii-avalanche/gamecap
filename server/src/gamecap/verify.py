@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Consistency checks for a recorded gamecap session.
 
-    gamecap-verify <session_dir> [--video-dir DIR]
+    gamecap-verify <session_dir> [--video-dir DIR] [--strict-tail]
 
 The video files are opened too, and their real frame counts are compared with
 the frame logs.
@@ -16,10 +16,19 @@ from pathlib import Path
 from . import reader as gr
 
 
+# How many frames the last segment's video and frame log may differ by. The
+# plugin cannot see the exact instant OBS stops writing, so the last packet
+# can end up on one side only; see docs/data-format.md.
+TAIL_SLACK = 2
+
+
 class Report:
     def __init__(self) -> None:
         self.errors: list[str] = []
         self.notes: list[str] = []
+        # Frames in the last segment's video minus records in its frame log,
+        # when they differ by no more than TAIL_SLACK; otherwise 0.
+        self.tail_diff = 0
 
     def check(self, ok: bool, message: str) -> None:
         if not ok:
@@ -53,7 +62,9 @@ def verify(
     video_dir: Path | None = None,
     expect_segments_min: int = 1,
     require_manifest: bool = True,
+    strict_tail: bool = False,
 ) -> Report:
+    """strict_tail: treat a tail difference (Report.tail_diff) as an error."""
     rep = Report()
     session = gr.Session(session_dir)
     num, den = session.timebase
@@ -141,7 +152,15 @@ def verify(
                     rep.note("PyAV not installed: video frame counts were not checked")
                 else:
                     n, first_key = counted
-                    rep.check(n == info["frame_count"], f"{tag}: video has {n} frames, frame log has {info['frame_count']}")
+                    diff = n - info["frame_count"]
+                    if info["final"] and not strict_tail and 0 < abs(diff) <= TAIL_SLACK:
+                        rep.tail_diff = diff
+                        rep.note(
+                            f"{tag}: video has {n} frames, frame log has {info['frame_count']}; "
+                            "the difference is at the end of the recording and readers leave it out"
+                        )
+                    else:
+                        rep.check(diff == 0, f"{tag}: video has {n} frames, frame log has {info['frame_count']}")
                     rep.check(first_key == 1, f"{tag}: video does not start with a keyframe")
 
     rep.note(f"{len(segments)} segment(s), {sum(s.info['frame_count'] for s in segments)} frames, timebase {num}/{den}")
@@ -158,9 +177,14 @@ def main() -> int:
     ap.add_argument("session_dir", type=Path)
     ap.add_argument("--video-dir", type=Path, help="look for the video files here instead of their recorded paths")
     ap.add_argument("--expect-segments-min", type=int, default=1)
+    ap.add_argument(
+        "--strict-tail",
+        action="store_true",
+        help="fail when the last segment's video and frame log differ by a frame or two (normally reported as a note)",
+    )
     args = ap.parse_args()
 
-    rep = verify(args.session_dir, args.video_dir, args.expect_segments_min)
+    rep = verify(args.session_dir, args.video_dir, args.expect_segments_min, strict_tail=args.strict_tail)
     for n in rep.notes:
         print(n)
     for e in rep.errors:

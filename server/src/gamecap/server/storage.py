@@ -334,5 +334,6 @@ class Storage:
             "created_at": state["created_at"],
             "completed_at": state.get("completed_at"),
             "validation_ok": (state.get("validation") or {}).get("ok"),
+            "tail_diff": (state.get("validation") or {}).get("tail_diff", 0),
             "exported": bool((state.get("export") or {}).get("video")),
         }

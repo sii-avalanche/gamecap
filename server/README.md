@@ -33,7 +33,7 @@ uv run gamecap-server --data /srv/gamecap --port 8080
     2026-12-10 01-48-56.mkv            视频，文件名沿用录制端的
     server.json                        归属、每段的校验和、校验报告、导出结果
     .upload/                           接收中的文件，会话完成后清除
-  exports/lumine/<游戏>/
+  exports/lumine/<游戏的可执行文件名>/
     <session_id>.mp4
     <session_id>.macroEvents.jsonl
     <session_id>.mouseMoveToMacroEvents.jsonl
@@ -48,7 +48,11 @@ uv run gamecap-server --data /srv/gamecap --port 8080
 1. **校验**：帧记录数与视频实际帧数一致、段与段首尾相接、每段从关键帧开始、事件落在所属段的时间范围内。结果写进 `server.json`，有问题的会话标记为未通过，但数据照常保留。
 2. **导出**：把各段视频无损拼成一个 MP4，把事件转成 Lumine2 的两个 JSONL。
 
-server 重启时会补做上次没做完的任务。
+导出目录按游戏的可执行文件名命名（`yuanshen.exe` 的会话在 `yuanshen/` 下），不用窗口标题：标题会随语言和版本变化。读不到可执行文件名时才退回到标题。
+
+录制停止的瞬间，最后一段的视频和帧记录偶尔会差一两帧（原因见 [docs/data-format.md](../docs/data-format.md)）。这种会话校验仍算通过，差值记在 `validation.tail_diff` 和会话摘要的 `tail_diff` 里，导出时只保留两边都有的帧。
+
+server 重启时会补做上次没做完的步骤：没校验的补校验，校验过但没导出的只补导出。导出出错的会话不会自动重试。
 
 ## 导出格式与原数据集的差异
 

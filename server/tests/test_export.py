@@ -1,6 +1,7 @@
 import json
 
 import av
+import pytest
 
 from gamecap import export_lumine, verify
 from gamecap import reader as gr
@@ -23,7 +24,7 @@ def test_synthetic_session_is_consistent(session: SessionBuilder):
 
 def test_export_layout_and_video(session: SessionBuilder, tmp_path):
     result = export_lumine.export_session(session.dir, tmp_path / "out")
-    assert result.video.parent.name == "test_game_deluxe"
+    assert result.video.parent.name == "testgame"
     assert result.video.name == f"{session.sid}.mp4"
     assert result.macro_events.name == f"{session.sid}.macroEvents.jsonl"
     assert result.cursor_events.name == f"{session.sid}.mouseMoveToMacroEvents.jsonl"
@@ -101,3 +102,59 @@ def test_lumine_key_code_mapping():
     assert export_lumine.lumine_key_code(key(0x38, 0x12)) == 164
     assert export_lumine.lumine_key_code(key(0x38, 0x12, gr.EVF_E0)) == 165
     assert export_lumine.lumine_key_code(key(0x11, 0x57)) == 0x57
+
+
+def test_game_folder_name():
+    def name(*targets):
+        session = gr.Session.__new__(gr.Session)
+        session.meta = {"targets": list(targets)}
+        return export_lumine.game_folder_name(session)
+
+    # The executable, not the title: titles change with language and version.
+    assert name({"exe": "yuanshen.exe", "title": "原神"}) == "yuanshen"
+    assert name({"exe": "eldenring.exe", "title": "ELDEN RING™ 1.16 (120 fps)"}) == "eldenring"
+    assert name({"exe": "My Game-x64.exe", "title": ""}) == "my_game_x64"
+    # No usable executable name: the title, in whatever script it is written.
+    assert name({"exe": "", "title": "原神"}) == "原神"
+    assert name({"title": "Test Game: Deluxe"}) == "test_game_deluxe"
+    assert name({"exe": "", "title": "™ ::"}) == "unknown"
+    assert name() == "unknown"
+
+
+@pytest.mark.parametrize("tail", [1, -1, 2, -2])
+def test_difference_at_the_very_end_is_tolerated(tmp_path, tail):
+    """Stopping a recording can leave the last packet on one side only."""
+    session = SessionBuilder(tmp_path / "local", tail=tail)
+    session.build()
+
+    report = verify.verify(session.dir)
+    assert report.errors == [] and report.tail_diff == -tail
+    assert sum("readers leave it out" in n for n in report.notes) == 1
+    assert verify.verify(session.dir, strict_tail=True).errors
+
+    result = export_lumine.export_session(session.dir, tmp_path / "out")
+    assert result.frames == 150 + min(tail, 0)
+    assert len(result.notes) == 1
+    with av.open(str(result.video)) as c:
+        assert sum(1 for p in c.demux(c.streams.video[0]) if p.size) == result.frames
+    # Events still land on the frames that exist.
+    keys = [e for e in load(result.macro_events) if e["type"] in (0, 1)]
+    assert abs(keys[-1]["time"] - frame_ms(130)) < 0.01
+
+
+def test_larger_difference_at_the_end_is_an_error(tmp_path):
+    session = SessionBuilder(tmp_path / "local", tail=verify.TAIL_SLACK + 1)
+    session.build()
+    report = verify.verify(session.dir)
+    assert any("video has 60 frames, frame log has 63" in e for e in report.errors) and report.tail_diff == 0
+
+
+def test_difference_in_an_earlier_segment_is_an_error(session: SessionBuilder):
+    # Drop the last record of segment 0: same kind of difference, wrong place.
+    info = session.segments[0]
+    path = session.dir / info["frames_file"]
+    path.write_bytes(path.read_bytes()[:-24])
+    info["frame_count"] -= 1
+    (session.dir / "seg_00000.json").write_text(json.dumps(info), encoding="utf-8")
+    assert any("segment 0: video has 90 frames, frame log has 89" in e for e in verify.verify(session.dir).errors)
+

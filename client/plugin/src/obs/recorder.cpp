@@ -708,6 +708,14 @@ bool recorder_arm(obs_output_t *output, const Config &cfg)
 	}
 	if (!supports_split(id))
 		LOG(LOG_WARNING, "recording output '%s' may not support file splitting", id ? id : "?");
+	// Before OBS 33 the hybrid MP4 / MOV writer leaves the last video packet
+	// out of every file it finishes, so each segment's video ends up one
+	// frame short of its frame log.
+	if (id && (strcmp(id, "mp4_output") == 0 || strcmp(id, "mov_output") == 0) &&
+	    obs_get_version() < MAKE_SEMANTIC_VERSION(33, 0, 0))
+		LOG(LOG_WARNING,
+		    "this OBS version drops the last frame of every hybrid MP4 / MOV file; set the recording format to "
+		    "MKV, or update OBS to 33 or newer");
 
 	hook_output(output);
 

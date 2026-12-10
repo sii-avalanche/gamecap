@@ -10,7 +10,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  OBS_VERSION: "33.0.3"
+  # The oldest OBS the plugin supports. OBS refuses a plugin that was built
+  # against a newer libobs than its own, so the build has to use this one.
+  OBS_VERSION: "31.0.4"
 
 jobs:
   server:
@@ -83,10 +85,49 @@ jobs:
       # frames actually present in each video file.
       - name: Integration test (MKV)
         run: client\plugin\tests\run-obs-harness.ps1 -ObsDir obs-studio -OutputId ffmpeg_muxer -Ext mkv
-      - name: Integration test (hybrid MP4)
-        run: client\plugin\tests\run-obs-harness.ps1 -ObsDir obs-studio -OutputId mp4_output -Ext mp4
       - uses: actions/upload-artifact@v4
         with:
           name: gamecap-plugin
-          path: client/plugin/dist/gamecap.dll
+          path: |
+            client/plugin/dist/gamecap.dll
+            client/plugin/dist/obs_harness.exe
           if-no-files-found: error
+
+  # The plugin is built against the oldest supported OBS but is installed
+  # into whatever OBS the user has. Run the same binaries inside newer
+  # releases. Hybrid MP4 is only tested where OBS writes it completely:
+  # before 33 it leaves the last frame out of every file.
+  plugin-compat:
+    name: Plugin on OBS ${{ matrix.obs }}
+    needs: plugin
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - obs: "31.1.2"
+          - obs: "32.2.2"
+          - obs: "33.0.3"
+            hybrid: true
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: gamecap-plugin
+          path: client/plugin/dist
+      - name: Cache OBS
+        uses: actions/cache@v4
+        with:
+          path: obs-studio
+          key: obs-${{ matrix.obs }}-windows-x64
+      - name: Get OBS
+        run: client\plugin\scripts\fetch-obs.ps1 -Version ${{ matrix.obs }} -OutDir obs-studio
+      - name: Integration test (MKV)
+        run: client\plugin\tests\run-obs-harness.ps1 -ObsDir obs-studio -OutputId ffmpeg_muxer -Ext mkv
+      - name: Integration test (hybrid MP4)
+        if: matrix.hybrid
+        run: client\plugin\tests\run-obs-harness.ps1 -ObsDir obs-studio -OutputId mp4_output -Ext mp4

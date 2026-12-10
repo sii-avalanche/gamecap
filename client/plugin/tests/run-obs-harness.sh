@@ -58,4 +58,4 @@ if [ -z "$session" ]; then
 fi
 echo "session: $session"
 uv run --quiet --project "$plugin_dir/../../server" gamecap-verify "$session" \
-	--video-dir "$session" --expect-segments-min "${MIN_SEGMENTS:-2}"
+	--video-dir "$session" --expect-segments-min "${MIN_SEGMENTS:-2}" --strict-tail

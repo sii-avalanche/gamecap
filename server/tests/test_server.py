@@ -89,14 +89,64 @@ def test_full_upload_is_stored_checked_and_exported(server, session):
     detail = client.get(f"/api/v1/sessions/{session.sid}").json()
     assert detail["status"] == "complete"
     assert detail["validation_ok"] is True, detail["detail"]["validation"]
+    assert detail["tail_diff"] == 0
     assert detail["frames"] == 150 and detail["segments"] == 2 and detail["game"] == "Test Game: Deluxe"
     assert detail["exported"] is True
     export = detail["detail"]["export"]
     assert Path(export["video"]).exists() and export["frames"] == 150
-    assert Path(export["macro_events"]).parent == data / "exports" / "lumine" / "test_game_deluxe"
+    assert Path(export["macro_events"]).parent == data / "exports" / "lumine" / "testgame"
 
     listing = client.get("/api/v1/sessions").json()["sessions"]
     assert [s["session_id"] for s in listing] == [session.sid]
+
+
+def test_difference_at_the_end_is_marked_not_failed(server, tmp_path):
+    client, app, _data = server
+    session = SessionBuilder(tmp_path / "local", tail=-1)  # the video's last packet has no frame record
+    session.build()
+    assert upload_all(client, session).status_code == 204
+    app.state.jobs.run_pending()
+    detail = client.get(f"/api/v1/sessions/{session.sid}").json()
+    assert detail["validation_ok"] is True and detail["tail_diff"] == 1
+    assert detail["detail"]["validation"]["tail_diff"] == 1
+    assert detail["exported"] is True and detail["detail"]["export"]["frames"] == 149
+
+
+def test_restart_finishes_an_interrupted_export(server, session, monkeypatch):
+    client, app, data = server
+    assert upload_all(client, session).status_code == 204
+
+    # The server is stopped while the export is running.
+    def killed(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr("gamecap.export_lumine.export_session", killed)
+        with pytest.raises(KeyboardInterrupt):
+            app.state.jobs.run_pending()
+    detail = client.get(f"/api/v1/sessions/{session.sid}").json()
+    assert detail["validation_ok"] is True and detail["exported"] is False
+    checked_at = detail["detail"]["validation"]["checked_at"]
+
+    # Started again on the same data: the export is made up for, the check is not repeated.
+    restarted = create_app(data, data / "exports" / "lumine", background_jobs=False)
+    restarted.state.jobs.enqueue_unfinished()
+    restarted.state.jobs.run_pending()
+    detail = client.get(f"/api/v1/sessions/{session.sid}").json()
+    assert detail["exported"] is True and Path(detail["detail"]["export"]["video"]).exists()
+    assert detail["detail"]["validation"]["checked_at"] == checked_at
+
+    # Nothing is left to do after that, and sessions still uploading are left alone.
+    restarted.state.jobs.enqueue_unfinished()
+    assert restarted.state.jobs._queue.empty()
+
+
+def test_restart_leaves_unfinished_uploads_alone(server, session):
+    client, app, _data = server
+    client.put(f"/api/v1/sessions/{session.sid}/meta", content=(session.dir / "meta.json").read_bytes())
+    assert upload_segment(client, session, 0).status_code == 204
+    app.state.jobs.enqueue_unfinished()
+    assert app.state.jobs._queue.empty()
 
 
 def test_resume_and_offset_conflict(server, session):
