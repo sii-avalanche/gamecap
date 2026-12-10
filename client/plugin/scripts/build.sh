@@ -49,7 +49,9 @@ common=(-std=c++17 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initia
 	"-mmacosx-version-min=$min_macos" "-I$sdk/include" -g)
 if [ "$debug" = 1 ]; then common+=(-O0); else common+=(-O2 -DNDEBUG); fi
 sources=("$src"/core/*.cpp "$src"/obs/*.cpp "$src"/mac/*.mm)
-frameworks=(-framework AppKit -framework ApplicationServices -framework CoreFoundation -framework IOKit)
+# ScreenCaptureKit appeared in macOS 12.3, later than the oldest OBS needs.
+frameworks=(-framework AppKit -framework ApplicationServices -framework CoreFoundation -framework IOKit
+	-weak_framework ScreenCaptureKit)
 
 # build_plugin <arch> <OBS.app> <output>
 build_plugin() {

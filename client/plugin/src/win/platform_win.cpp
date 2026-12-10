@@ -285,6 +285,8 @@ void point_capture_at(const std::string &exe, bool game_audio_only)
 	obs_source_release(scene_source);
 }
 
+void refresh_capture(const Config &) {}
+
 bool input_allowed()
 {
 	return true;

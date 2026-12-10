@@ -2,6 +2,7 @@
 
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
 
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -9,9 +10,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <thread>
 
 #include <obs-frontend-api.h>
@@ -163,12 +166,64 @@ bool find_source_by_id(obs_scene_t *, obs_sceneitem_t *item, void *param)
 	return true;
 }
 
-// A Screen Capture source keeps the list of programs it can capture from the
-// moment it was created, so a game started later is unknown to it. Its
-// properties refresh that list when the capture method changes; go through
-// the same path.
-void refresh_capturable_programs(obs_source_t *source)
+// Whether ScreenCaptureKit offers a program with this bundle identifier for
+// capture: 1 yes, 0 no, -1 could not tell.
+int offered_for_capture(const std::string &bundle, bool on_screen_only)
 {
+	if (@available(macOS 12.3, *)) {
+		auto result = std::make_shared<std::atomic<int>>(-1);
+		NSString *wanted = [NSString stringWithUTF8String:bundle.c_str()];
+		dispatch_semaphore_t done = dispatch_semaphore_create(0);
+		[SCShareableContent
+			getShareableContentExcludingDesktopWindows:YES
+					       onScreenWindowsOnly:on_screen_only
+						 completionHandler:^(SCShareableContent *content, NSError *) {
+							 if (content) {
+								 int found = 0;
+								 for (SCRunningApplication *app in content.applications)
+									 if ([app.bundleIdentifier isEqualToString:wanted])
+										 found = 1;
+								 result->store(found);
+							 }
+							 dispatch_semaphore_signal(done);
+						 }];
+		dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)));
+		return result->load();
+	}
+	return -1;
+}
+
+// Settings that make a Screen Capture source capture one application.
+obs_data_t *application_capture_settings(NSRunningApplication *app)
+{
+	obs_data_t *s = obs_data_create();
+	obs_data_set_int(s, "type", kTypeApplication);
+	obs_data_set_string(s, "application", utf8([app bundleIdentifier]).c_str());
+	obs_data_set_string(s, "display_uuid", display_uuid(display_of([app processIdentifier])).c_str());
+	// Without this the source only knows the programs that had a window on
+	// screen when it looked. A full-screen game takes its window off the
+	// screen whenever it is not in front, which is exactly when the user is
+	// in OBS; the source then captures nothing but the cursor.
+	obs_data_set_bool(s, "show_hidden_windows", true);
+	return s;
+}
+
+// Points an existing Screen Capture source at the application.
+//
+// The source remembers the programs it can capture from when it last
+// looked, and matches the application against that list only when its
+// capture is (re)started; a game that was started, restarted or hidden since
+// then is not found. Its properties refresh the list when the capture method
+// changes, and its capture restarts when the application setting changes,
+// so: clear the application, refresh the list, set the application.
+void retarget(obs_source_t *source, obs_data_t *settings)
+{
+	obs_data_t *clear = obs_data_create();
+	obs_data_set_string(clear, "application", "");
+	obs_data_set_bool(clear, "show_hidden_windows", true);
+	obs_source_update(source, clear);
+	obs_data_release(clear);
+
 	obs_properties_t *props = obs_source_properties(source);
 	obs_property_t *type = props ? obs_properties_get(props, "type") : nullptr;
 	if (type) {
@@ -178,6 +233,26 @@ void refresh_capturable_programs(obs_source_t *source)
 	}
 	if (props)
 		obs_properties_destroy(props);
+
+	obs_source_update(source, settings);
+}
+
+// Says in the log whether the capture can find the application, which is
+// otherwise only visible as a black picture.
+void log_capture_availability(const std::string &bundle)
+{
+	const int any = offered_for_capture(bundle, false);
+	if (any == 1) {
+		LOG(LOG_INFO, "'%s' is available for screen capture", bundle.c_str());
+	} else if (any == 0) {
+		LOG(LOG_WARNING,
+		    "macOS does not offer '%s' for screen capture, so its picture cannot be recorded this way; add a "
+		    "macOS Screen Capture source for the display or the window by hand",
+		    bundle.c_str());
+	} else {
+		LOG(LOG_WARNING, "could not ask macOS which programs can be captured; check that OBS has the Screen "
+				 "Recording permission");
+	}
 }
 
 bool region_of_source(void *param, obs_source_t *source)
@@ -314,20 +389,16 @@ void point_capture_at(const std::string &id, bool game_audio_only)
 			return;
 		}
 
-		// Capture by application: it follows the game across restarts and
-		// window changes, which a window capture (bound to one window id)
-		// does not. The picture is the whole display with only this
-		// program's windows on it.
-		obs_data_t *s = obs_data_create();
-		obs_data_set_int(s, "type", kTypeApplication);
-		obs_data_set_string(s, "application", bundle.c_str());
-		obs_data_set_string(s, "display_uuid", display_uuid(display_of([app processIdentifier])).c_str());
+		// Capture by application rather than by window: a window capture is
+		// bound to one window id and loses the game when it is restarted.
+		// The picture is the whole display with only this program's
+		// windows on it.
+		obs_data_t *s = application_capture_settings(app);
 
 		FindSource find = {kScreenCaptureId, nullptr};
 		obs_scene_enum_items(scene, find_source_by_id, &find);
 		if (find.found) {
-			refresh_capturable_programs(find.found);
-			obs_source_update(find.found, s);
+			retarget(find.found, s);
 			obs_source_set_muted(find.found, false);
 			LOG(LOG_INFO, "Screen Capture source '%s' now captures %s", obs_source_get_name(find.found),
 			    bundle.c_str());
@@ -351,6 +422,7 @@ void point_capture_at(const std::string &id, bool game_audio_only)
 			}
 		}
 		obs_data_release(s);
+		log_capture_availability(bundle);
 
 		// The capture source carries the program's own sound. Mute the
 		// global desktop / microphone devices so nothing else is recorded;
@@ -367,6 +439,58 @@ void point_capture_at(const std::string &id, bool game_audio_only)
 			LOG(LOG_INFO, "audio is captured from %s only", bundle.c_str());
 		}
 		obs_source_release(scene_source);
+	}
+}
+
+namespace {
+
+bool collect_application_captures(void *param, obs_source_t *source)
+{
+	auto *found = static_cast<std::vector<obs_source_t *> *>(param);
+	const char *id = obs_source_get_unversioned_id(source);
+	if (id && strcmp(id, kScreenCaptureId) == 0 && obs_source_active(source))
+		if (obs_source_t *ref = obs_source_get_ref(source))
+			found->push_back(ref);
+	return true;
+}
+
+} // namespace
+
+void refresh_capture(const Config &cfg)
+{
+	@autoreleasepool {
+		// Collect first: restarting a capture from inside the enumeration
+		// would run it under the lock on the list of sources.
+		std::vector<obs_source_t *> sources;
+		obs_enum_sources(collect_application_captures, &sources);
+
+		int restarted = 0;
+		for (obs_source_t *source : sources) {
+			obs_data_t *current = obs_source_get_settings(source);
+			const bool by_application = obs_data_get_int(current, "type") == kTypeApplication;
+			const std::string bundle = obs_data_get_string(current, "application");
+			obs_data_release(current);
+
+			// Only sources that show a game chosen in the settings.
+			NSRunningApplication *app = nil;
+			if (by_application && !bundle.empty()) {
+				for (const std::string &target : cfg.target_exes) {
+					NSRunningApplication *candidate = find_running(target);
+					if (candidate && utf8([candidate bundleIdentifier]) == bundle)
+						app = candidate;
+				}
+			}
+			if (app) {
+				obs_data_t *s = application_capture_settings(app);
+				retarget(source, s);
+				obs_data_release(s);
+				restarted++;
+			}
+			obs_source_release(source);
+		}
+		if (restarted)
+			LOG(LOG_INFO, "restarted %d Screen Capture source(s) so they find the game as it runs now",
+			    restarted);
 	}
 }
 

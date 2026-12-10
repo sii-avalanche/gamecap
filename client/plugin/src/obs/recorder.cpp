@@ -714,6 +714,7 @@ void recorder_on_recording_starting()
 	// a game whose input would be recorded.
 	if (!cfg.target_exes.empty())
 		platform::request_input_access();
+	platform::refresh_capture(cfg);
 	if (recorder_arm(output, cfg)) {
 		const std::string dir = recorder_session_dir();
 		apply_split_settings(output, dir);

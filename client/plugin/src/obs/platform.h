@@ -49,6 +49,12 @@ std::vector<App> list_apps();
 // (with game_audio_only) sound. Does nothing when it is not running.
 void point_capture_at(const std::string &id, bool game_audio_only);
 
+// Called when a recording is about to start. macOS: a Screen Capture source
+// only finds the game as it was running when the source last looked, so the
+// ones that show a game from the settings are restarted. Nothing to do on
+// Windows, where Game Capture keeps looking for its game.
+void refresh_capture(const Config &cfg);
+
 // False when the system does not let this process see keyboard and mouse
 // input yet (macOS: Input Monitoring). Always true on Windows.
 bool input_allowed();
