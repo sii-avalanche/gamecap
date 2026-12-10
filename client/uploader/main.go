@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 func openLog(dataDir string) io.Writer {
 	path := filepath.Join(dataDir, "uploader.log")
