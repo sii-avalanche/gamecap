@@ -52,7 +52,8 @@ if ($code -ne 0) { throw "obs_harness exited with code $code" }
 $config = Get-ChildItem "$run\work\obs-config" -Recurse -Filter config.json | Select-Object -First 1
 if (-not $config) { throw 'settings were not saved to config.json' }
 $text = Get-Content $config.FullName -Raw
-if ($text -notmatch '"segment_seconds":\s*30' -or $text -notmatch 'example\.test:8080') {
+if ($text -notmatch '"segment_seconds":\s*30' -or $text -notmatch 'example\.test:8080' -or
+    $text -notmatch '"token":\s*"gc_harness"' -or $text -notmatch '"nickname":\s*"harness"') {
     throw 'config.json does not contain the saved settings'
 }
 Write-Host 'settings: saved'

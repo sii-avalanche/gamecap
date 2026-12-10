@@ -37,6 +37,32 @@ Configure each recording machine's OBS plugin under **Tools → Gamecap Settings
 | `--workers` | `min(cpu_count, 4)` | Concurrent worker processes for incremental segment exports |
 | `--finish-workers` | `1` | Concurrent worker processes for final session validation and MP4 merging |
 | `--min-free-gb` | `5.0` | Minimum free disk space (GiB); below this threshold, uploads return `507` and exports pause |
+| `--tokens` | *(off)* | Tokens file; when given, only uploads with a valid token are accepted (see below). Created if missing |
+
+---
+
+## Contributors and Tokens
+
+To tell apart what different people upload, give each of them a token and make the server take uploads with a token only:
+
+```bash
+# Make 3 tokens (printed, and written to the file)
+uv run gamecap-server token add --tokens /srv/gamecap/tokens.json -n 3 --note "first batch"
+
+# Started with --tokens, the server refuses uploads without a valid token
+uv run gamecap-server --data /srv/gamecap --tokens /srv/gamecap/tokens.json
+
+uv run gamecap-server token list    --tokens /srv/gamecap/tokens.json   # id, state, token, nickname, note
+uv run gamecap-server token disable --tokens /srv/gamecap/tokens.json <token, id or nickname>
+uv run gamecap-server token enable  --tokens /srv/gamecap/tokens.json <token, id or nickname>
+```
+
+- **The tokens file is plain JSON** and can be edited by hand (add or remove tokens, set `enabled` to `false`, write notes). The server checks whether the file changed before every check, so no restart is needed. The file is readable by its owner only; whoever can read it can upload as any contributor, so keep it out of the export directory.
+- **Nicknames come from the people recording.** They enter the token and a nickname once in the plugin's settings. The first use of a token writes the nickname into the tokens file; when they change it later, the file and everything they have already uploaded follow. A nickname edited in the file does not last: the recorder's own nickname replaces it at their next upload.
+- **Description file in the export directory**: next to each session there is a `<session_id>.json` in which `contributor` is the nickname and `contributor_id` an 8-character id made from the token (it tells apart two people with the same nickname). Other fields that others wrote into this file (such as `split`, `keys`) are kept. The viewer shows who contributed each video from it.
+- **Without `--tokens`** the server behaves as before and checks nothing; a nickname entered in the plugin is still recorded and shown, but nobody verified it.
+- **Older clients cannot upload once tokens are on.** Their recordings stay on the recording machine, and are uploaded after the update once a token is entered.
+- Tokens travel in clear text with each request. Put an HTTPS reverse proxy in front of a server that is reachable from the internet.
 
 ---
 
@@ -56,6 +82,7 @@ Configure each recording machine's OBS plugin under **Tools → Gamecap Settings
     <session_id>.mp4                    # Final merged video (no re-encoding)
     <session_id>.macroEvents.jsonl
     <session_id>.mouseMoveToMacroEvents.jsonl
+    <session_id>.json                   # Description: contributor nickname and id (fields written by other tools are kept)
     <session_id>.m3u8                   # Temporary HLS playlist during upload (removed on finish)
     <session_id>.parts/                 # Temporary CMAF segments during upload (removed on finish)
 ```

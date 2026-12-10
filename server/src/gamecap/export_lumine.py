@@ -8,6 +8,8 @@ Writes, under <out_dir>/<game>/:
     <key>.mp4                            all segments joined, streams copied (no re-encode)
     <key>.macroEvents.jsonl              keys, mouse buttons, relative mouse motion, wheel
     <key>.mouseMoveToMacroEvents.jsonl   absolute cursor positions
+    <key>.json                           things said about the recording (the server
+                                         puts the contributor there; others may add more)
 
 following https://huggingface.co/datasets/LumineResearch/Lumine2-data :
 one JSON object per line, `time` in milliseconds from the start of the video,
@@ -343,6 +345,26 @@ def join_video(session: gr.Session, dst: Path, notes: list[str]) -> tuple[int, f
     finally:
         out.close()
     return frames_written, last_end, per_segment
+
+
+def update_description(folder: Path, key: str, **fields) -> bool:
+    """Sets fields in <key>.json, the file next to a recording that says
+    things about it. Whatever else is in the file stays: other tools and
+    people write there too. Returns whether the file changed."""
+    path = Path(folder) / f"{key}.json"
+    try:
+        current = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        current = {}
+    if not isinstance(current, dict):
+        raise ValueError(f"{path} is not a JSON object; left as it is")
+    wanted = {**current, **fields}
+    if wanted == current:
+        return False
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(wanted, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    return True
 
 
 def export_session(session_dir: Path, out_dir: Path, game: str | None = None, key: str | None = None) -> ExportResult:

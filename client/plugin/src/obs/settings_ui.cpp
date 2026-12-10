@@ -11,6 +11,7 @@
 #include "config.h"
 #include "encoder_policy.h"
 #include "platform.h"
+#include "upload_status_file.h"
 
 namespace gamecap {
 
@@ -49,6 +50,9 @@ void config_to_settings(const Config &cfg, obs_data_t *settings)
 	obs_data_set_int(settings, "segment_seconds", cfg.segment_seconds);
 	obs_data_set_int(settings, "retention_minutes", cfg.retention_minutes);
 	obs_data_set_string(settings, "server_url", cfg.server_url.c_str());
+	obs_data_set_string(settings, "token", cfg.token.c_str());
+	obs_data_set_string(settings, "nickname", cfg.nickname.c_str());
+	obs_data_set_string(settings, "upload_status", read_upload_status(cfg).text.c_str());
 	obs_data_set_string(settings, "data_dir", cfg.data_dir.c_str());
 	obs_data_set_string(settings, "target_exes", join_exes(cfg).c_str());
 	obs_data_set_int(settings, "disk_quota_gb", cfg.disk_quota_gb);
@@ -91,6 +95,37 @@ bool refresh_windows_clicked(obs_properties_t *props, obs_property_t *, void *da
 	return true; // rebuild the dialog
 }
 
+// Saves the three settings that decide where uploads go and as whom, and
+// waits for the uploader to say how it fares with them. So a wrong token
+// shows here, in the window it was typed into, and not only in a log file.
+bool check_upload_clicked(obs_properties_t *props, obs_property_t *, void *data)
+{
+	obs_source_t *source = *static_cast<obs_source_t **>(data);
+	obs_data_t *settings = obs_source_get_settings(source);
+
+	Config cfg = load_config();
+	cfg.server_url = obs_data_get_string(settings, "server_url");
+	cfg.token = obs_data_get_string(settings, "token");
+	cfg.nickname = obs_data_get_string(settings, "nickname");
+	const long long stamp = save_config(cfg);
+
+	// The uploader looks at the settings file every second and asks the
+	// server at once. It cannot answer while it is sending a large file.
+	UploadStatus status = read_upload_status(cfg, stamp);
+	for (int waited_ms = 0; !status.current && waited_ms < 8000; waited_ms += 200) {
+		os_sleep_ms(200);
+		status = read_upload_status(cfg, stamp);
+	}
+	if (!status.current)
+		status = UploadStatus{T("UploadStatus.Busy"), false, false};
+
+	obs_data_set_string(settings, "upload_status", status.text.c_str());
+	obs_property_text_set_info_type(obs_properties_get(props, "upload_status"),
+					status.ok ? OBS_TEXT_INFO_NORMAL : OBS_TEXT_INFO_WARNING);
+	obs_data_release(settings);
+	return true; // rebuild the dialog
+}
+
 const char *settings_name(void *)
 {
 	return T("Title");
@@ -116,6 +151,8 @@ void settings_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "segment_seconds", def.segment_seconds);
 	obs_data_set_default_int(settings, "retention_minutes", def.retention_minutes);
 	obs_data_set_default_string(settings, "server_url", "");
+	obs_data_set_default_string(settings, "token", "");
+	obs_data_set_default_string(settings, "nickname", "");
 	obs_data_set_default_string(settings, "data_dir", default_data_dir().c_str());
 	obs_data_set_default_string(settings, "target_exes", "");
 	obs_data_set_default_int(settings, "disk_quota_gb", def.disk_quota_gb);
@@ -137,6 +174,8 @@ void settings_update(void *, obs_data_t *settings)
 	cfg.segment_seconds = (int)obs_data_get_int(settings, "segment_seconds");
 	cfg.retention_minutes = (int)obs_data_get_int(settings, "retention_minutes");
 	cfg.server_url = obs_data_get_string(settings, "server_url");
+	cfg.token = obs_data_get_string(settings, "token");
+	cfg.nickname = obs_data_get_string(settings, "nickname");
 	cfg.data_dir = obs_data_get_string(settings, "data_dir");
 	cfg.disk_quota_gb = (int)obs_data_get_int(settings, "disk_quota_gb");
 	cfg.game_audio_only = obs_data_get_bool(settings, "game_audio_only");
@@ -186,6 +225,15 @@ obs_properties_t *settings_properties(void *data)
 
 	p = obs_properties_add_text(props, "server_url", T("ServerUrl"), OBS_TEXT_DEFAULT);
 	obs_property_set_long_description(p, T("ServerUrl.Tip"));
+	p = obs_properties_add_text(props, "token", T("Token"), OBS_TEXT_PASSWORD);
+	obs_property_set_long_description(p, T("Token.Tip"));
+	p = obs_properties_add_text(props, "nickname", T("Nickname"), OBS_TEXT_DEFAULT);
+	obs_property_set_long_description(p, T("Nickname.Tip"));
+	p = obs_properties_add_button2(props, "check_upload", T("CheckUpload"), check_upload_clicked, data);
+	obs_property_set_long_description(p, T("CheckUpload.Tip"));
+	p = obs_properties_add_text(props, "upload_status", T("UploadStatus"), OBS_TEXT_INFO);
+	if (!read_upload_status(load_config()).ok)
+		obs_property_text_set_info_type(p, OBS_TEXT_INFO_WARNING);
 
 	p = obs_properties_add_int(props, "retention_minutes", T("RetentionMinutes"), 0, 100000, 1);
 	obs_property_int_set_suffix(p, " min");

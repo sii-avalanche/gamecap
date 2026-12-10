@@ -3,9 +3,33 @@
 上传进程（`client/uploader`）按这份协议把会话送到 server（`server/`）。两边各有一套针对这份协议的测试。
 
 - 基地址：配置里的 `server_url`，所有路径以 `/api/v1` 开头。
-- 目前没有鉴权。每个请求带 `X-Gamecap-Client: <client_id>` 和 `User-Agent: gamecap-uploader/<版本>`，供 server 区分来源。
+- 每个请求带 `X-Gamecap-Client: <client_id>` 和 `User-Agent: gamecap-uploader/<版本>`，供 server 区分来源。
+- 鉴权是可选的，由 server 决定是否启用，见下面「令牌与贡献者」一节。
 - 成功一律返回 2xx。除特别说明外，其他状态码表示失败，客户端稍后重试整个步骤。
 - 所有操作都可以安全重复，客户端在任何一步中断后都会从头检查并续传。
+
+## 令牌与贡献者
+
+server 用 `--tokens <文件>` 启动时，只接受带有效令牌的上传请求。令牌说明「谁在上传」，昵称是这个人的显示名。
+
+- 客户端在每个请求里带 `Authorization: Bearer <令牌>`，以及 `X-Gamecap-Nickname: <昵称>`。昵称按 UTF-8 做百分号编码（请求头只能是 ASCII），server 收到后解码，去掉控制字符，最长 40 个字符。
+- 没有令牌或令牌不认识返回 401，令牌被停用或缺少昵称返回 403。响应体里的 `code` 说明原因：`token_required`、`token_unknown`、`token_disabled`、`nickname_required`。上传进程收到后不再尝试其他请求，把原因写进状态文件（见最后一节），本地文件原样保留。
+- 昵称以客户端为准。令牌第一次使用时，昵称写进令牌文件；之后客户端换了昵称，令牌文件跟着改，这个令牌已经上传的所有会话（包括导出目录里的说明文件）也一起改名。只有 `POST /hello` 和 `PUT /sessions/{sid}/meta` 会改昵称，其他请求只校验令牌。
+- 会话属于开始上传它的那个令牌。别的令牌再访问同一个会话 ID 会得到 409。
+- 只读接口和 `/healthz` 不需要令牌。
+- 令牌只出现在令牌文件和客户端的 `config.json` 里。会话状态、导出目录和日志里只有昵称和一个由令牌算出来的 8 位编号（`contributor_id`）。
+
+server 没有启用令牌时，不校验任何东西，客户端带来的昵称原样记下。
+
+### `POST /hello`
+
+客户端在有东西要传之前先问一次：令牌是否有效，上传的内容会显示成什么名字。配置变化后会再问一次。
+
+```json
+{"tokens_required": true, "contributor": {"id": "e1eff9a1", "nickname": "小明"}}
+```
+
+没有这个接口的旧版 server 返回 404，客户端按「不需要令牌」处理。
 
 ## 一个会话的上传顺序
 
@@ -84,9 +108,9 @@ server 核对每个文件的大小和 SHA-256：
 
 ### 只读接口
 
-- `GET /sessions`：所有会话的摘要（状态、游戏、段数、帧数、大小、校验结果、结尾帧数差 `tail_diff`、已可播放的段数 `partial_segments`、是否已导出），以及后台任务的排队情况 `jobs`。
+- `GET /sessions`：所有会话的摘要（贡献者昵称 `contributor`、状态、游戏、段数、帧数、大小、校验结果、结尾帧数差 `tail_diff`、已可播放的段数 `partial_segments`、是否已导出），以及后台任务的排队情况 `jobs`。
 - `GET /sessions/{sid}`：单个会话的摘要和完整状态，包括校验报告和导出文件的位置。
-- `GET /healthz`（不带 `/api/v1` 前缀）：存活检查，同时返回磁盘剩余空间 `free_bytes` 和是否还在接收上传 `accepting_uploads`。
+- `GET /healthz`（不带 `/api/v1` 前缀）：存活检查，同时返回磁盘剩余空间 `free_bytes`、是否还在接收上传 `accepting_uploads` 和是否要求令牌 `tokens_required`。
 
 ### 会话归属
 
@@ -106,3 +130,26 @@ server 核对每个文件的大小和 SHA-256：
 ## 客户端的本地清理
 
 段被确认后，上传进程在本地记下确认时间，过了保留期（默认 10 分钟）才删除该段的视频和日志。会话确认且所有段都已清理后，删除会话目录。没有被 server 确认的文件永远不会被删除；没有配置 `server_url` 时什么都不删。
+
+## 上传状态文件
+
+上传进程每一轮结束后把结果写到 `<data_dir>/uploader_status.json`（内容有变化时写，另外每分钟至少写一次）。插件的设置窗口读这个文件，在「上传状态」一行告诉用户上传是否正常。
+
+```json
+{
+  "updated_unix": 1796908108,
+  "state": "rejected",
+  "code": "token_unknown",
+  "message": "server returned 401: ...",
+  "nickname": "",
+  "tokens_required": false,
+  "pending_sessions": 2,
+  "last_upload_unix": 1796907000,
+  "server_url": "http://192.168.1.10:8080",
+  "settings_stamp": 1796908107713
+}
+```
+
+- `state`：`no_server`（没填服务器地址）、`ok`、`rejected`（令牌或昵称被拒绝，原因在 `code`）、`unreachable`（连不上）、`error`（server 有响应但出错）。
+- `pending_sessions`：还有东西没传完的会话数。
+- `settings_stamp`：这一轮使用的配置的 `settings_stamp`。插件每次保存设置都会换一个新值，设置窗口里的「保存并检查上传」靠它判断状态是不是针对刚保存的配置。

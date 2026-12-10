@@ -80,6 +80,7 @@ An OBS Studio plugin for frame-accurate gameplay video and keyboard/mouse input 
 2. In OBS Studio, open **Tools → Gamecap Settings…**:
    - **Game window**: Select the running game. *(Click **Refresh window list** if it does not appear.)*
    - **Server address**: Enter the upload server URL provided by your administrator (leave empty to record locally without uploading).
+   - **Contributor token** and **Nickname**: If your administrator gave you a token, enter it and the name you want to be shown under, once. Click **Save and check upload**; when **Upload status** says the token is accepted, they are right.
    - Click **OK**.
 3. **Start and stop recording** in OBS as usual.
 
@@ -114,6 +115,10 @@ Open **Tools → Gamecap Settings…** to configure. Changes apply the next time
 |---|---|---|
 | **Game window** | Automatic *(Win)* / None *(macOS)* | Target game to capture. On Windows, *Automatic* leaves your scene unchanged and follows the existing Game Capture source. |
 | **Server address** | Empty | Upload server base URL, e.g. `http://192.168.1.10:8080`. Leave empty to keep recordings local (no upload, no deletion). |
+| **Contributor token** | Empty | The token your administrator gave you; it says whose recordings these are. Enter it once. Leave empty for a server that does not use tokens. |
+| **Nickname** | Empty | The name your recordings are shown under. Enter it once; changing it later also renames what you have already uploaded. |
+| **Save and check upload** | — | Saves the three settings above now and asks the server whether uploads are accepted. The answer appears in **Upload status**. |
+| **Upload status** | — | Whether uploading works: connected (and under which name), token unknown or turned off, nickname missing, server unreachable. Recordings that cannot be uploaded stay on this computer and are sent once the problem is fixed. |
 | **Capture input while recording** | On | Master switch. When off, the plugin takes no action during recording. |
 | **Segment length** | 60 s | Target duration per segment. Actual splits occur at the next keyframe. |
 | **Keep local files after upload** | 10 min | Delay before deleting locally stored segments after server confirmation. |

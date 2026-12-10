@@ -12,6 +12,10 @@ struct Config {
 	int segment_seconds = 60;
 	int retention_minutes = 10;
 	std::string server_url;               // empty: keep everything local
+	// Who is recording, for a server that takes uploads with a token only:
+	// the token its operator handed out, and the name the uploads show under.
+	std::string token;
+	std::string nickname;
 	std::string data_dir;                 // sessions (videos and logs) live in <data_dir>/sessions
 	std::vector<std::string> target_exes; // extra game executables, lower case (";"-separated in the file)
 	int disk_quota_gb = 50;
@@ -36,8 +40,10 @@ int clamp_record_height(int height);
 Config load_config();
 
 // Writes the user-editable settings back to config.json. Keys the plugin
-// manages itself (client_id) are preserved.
-void save_config(const Config &cfg);
+// manages itself (client_id) are preserved. Returns the stamp written with
+// them ("settings_stamp"), which the uploader repeats in its status once it
+// works with these settings.
+long long save_config(const Config &cfg);
 
 std::string config_dir();
 
