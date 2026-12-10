@@ -22,6 +22,7 @@
 #include <string>
 
 #include <obs.h>
+#include <util/platform.h>
 
 static HANDLE g_stopped;
 
@@ -124,8 +125,15 @@ int main(int argc, char **argv)
 	for (const char *name : {"obs-ffmpeg", "obs-x264", "obs-outputs", "obs-nvenc"}) {
 		if (std::string(name) == "obs-nvenc" && encoder_id.find("nvenc") == std::string::npos)
 			continue;
-		const std::string dir = obs_dir + "/core/" + name;
-		if (!load_module(dir + "/" + name + ".dll", dir + "/data"))
+		// OBS 33 keeps each built-in plugin in core/<name>; earlier releases
+		// have the DLLs in obs-plugins/64bit and the data under data/.
+		std::string bin = obs_dir + "/core/" + name + "/" + name + ".dll";
+		std::string data = obs_dir + "/core/" + name + "/data";
+		if (!os_file_exists(bin.c_str())) {
+			bin = obs_dir + "/obs-plugins/64bit/" + name + ".dll";
+			data = obs_dir + "/data/obs-plugins/" + name;
+		}
+		if (!load_module(bin, data))
 			return 1;
 	}
 	obs_module_t *plugin = load_module(plugin_dll, plugin_data);
