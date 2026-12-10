@@ -7,6 +7,8 @@
 #include <util/config-file.h>
 #include <util/dstr.h>
 
+#include "../core/output_size.h"
+
 #define LOG(level, fmt, ...) blog(level, "[gamecap] " fmt, ##__VA_ARGS__)
 
 namespace gamecap {
@@ -91,6 +93,48 @@ bool apply_codec_policy(const Config &cfg)
 	config_set_string(profile, "AdvOut", "RecEncoder", pick);
 	config_save_safe(profile, "tmp", nullptr);
 	LOG(LOG_INFO, "recording encoder changed from '%s' to '%s' (HEVC)", current ? current : "?", pick);
+	return true;
+}
+
+bool apply_resolution_policy(const Config &cfg)
+{
+	if (cfg.record_height <= 0)
+		return false;
+	config_t *profile = obs_frontend_get_profile_config();
+	if (!profile)
+		return false;
+
+	const uint32_t base_w = (uint32_t)config_get_uint(profile, "Video", "BaseCX");
+	const uint32_t base_h = (uint32_t)config_get_uint(profile, "Video", "BaseCY");
+	if (!base_w || !base_h)
+		return false;
+	const PictureSize want = output_size_for(base_w, base_h, (uint32_t)cfg.record_height);
+	const uint32_t cur_w = (uint32_t)config_get_uint(profile, "Video", "OutputCX");
+	const uint32_t cur_h = (uint32_t)config_get_uint(profile, "Video", "OutputCY");
+	if (cur_w == want.width && cur_h == want.height)
+		return false;
+
+	if (obs_video_active()) {
+		LOG(LOG_WARNING,
+		    "the recording resolution stays %ux%u for now: OBS cannot change it while recording, streaming or "
+		    "the virtual camera is running. Confirm the Gamecap settings again once they have stopped",
+		    cur_w, cur_h);
+		return false;
+	}
+
+	config_set_uint(profile, "Video", "OutputCX", want.width);
+	config_set_uint(profile, "Video", "OutputCY", want.height);
+	config_save_safe(profile, "tmp", nullptr);
+	obs_frontend_reset_video();
+
+	struct obs_video_info ovi = {};
+	if (obs_get_video_info(&ovi) && (ovi.output_width != want.width || ovi.output_height != want.height)) {
+		LOG(LOG_WARNING, "asked OBS to record at %ux%u, but it is at %ux%u", want.width, want.height,
+		    ovi.output_width, ovi.output_height);
+		return false;
+	}
+	LOG(LOG_INFO, "recording resolution changed from %ux%u to %ux%u (canvas %ux%u)", cur_w, cur_h, want.width,
+	    want.height, base_w, base_h);
 	return true;
 }
 

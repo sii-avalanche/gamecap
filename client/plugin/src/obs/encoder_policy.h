@@ -13,4 +13,11 @@ namespace gamecap {
 // when it starts, so a change made later applies after a restart of OBS.
 bool apply_codec_policy(const Config &cfg);
 
+// Sets the output (scaled) resolution of the current OBS profile so that
+// recordings are cfg.record_height lines high, in the shape of the canvas
+// and never larger than it, and has OBS take the new size at once. Returns
+// true when the resolution was changed. Nothing is changed while an output
+// is running, because OBS cannot change its video settings then.
+bool apply_resolution_policy(const Config &cfg);
+
 } // namespace gamecap

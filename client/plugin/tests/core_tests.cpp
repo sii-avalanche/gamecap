@@ -14,6 +14,7 @@
 #include "../src/core/format.h"
 #include "../src/core/input_state.h"
 #include "../src/core/mac_keymap.h"
+#include "../src/core/output_size.h"
 #include "../src/core/session_writer.h"
 #include "../src/core/util.h"
 
@@ -471,8 +472,29 @@ static void test_mac_keymap()
 	}
 }
 
+static void test_output_size()
+{
+	printf("test_output_size\n");
+	auto is = [](PictureSize s, uint32_t w, uint32_t h) { return s.width == w && s.height == h; };
+	CHECK(is(output_size_for(2560, 1440, 1080), 1920, 1080));
+	CHECK(is(output_size_for(3840, 2160, 1080), 1920, 1080));
+	CHECK(is(output_size_for(1920, 1080, 720), 1280, 720));
+	// Other shapes keep their shape; the width lands on a multiple of 4.
+	CHECK(is(output_size_for(3440, 1440, 1080), 2580, 1080));
+	CHECK(is(output_size_for(1920, 1200, 1080), 1728, 1080));
+	CHECK(is(output_size_for(1366, 768, 720), 1280, 720));
+	// Never above the canvas.
+	CHECK(is(output_size_for(1920, 1080, 1080), 1920, 1080));
+	CHECK(is(output_size_for(1280, 720, 1080), 1280, 720));
+	CHECK(is(output_size_for(1280, 720, 2160), 1280, 720));
+	// Nothing to go by: the canvas as it is.
+	CHECK(is(output_size_for(1920, 1080, 0), 1920, 1080));
+	CHECK(is(output_size_for(0, 0, 1080), 0, 0));
+}
+
 int main()
 {
+	test_output_size();
 	test_mac_keymap();
 	test_json_writer();
 	test_input_state();
