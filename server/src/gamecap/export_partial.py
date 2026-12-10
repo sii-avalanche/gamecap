@@ -15,6 +15,12 @@ The parts sit on the session's timeline: frame n is at n / fps whichever part
 it is in, so each playlist is the previous one made longer. When the session
 is finished, export_lumine writes the single MP4 and these files are removed.
 
+A part is a minute of video, tens of megabytes, and a player takes a whole
+playlist entry before it shows any of it. So the playlist does not list
+parts: it lists the fragments inside them, one per group of pictures, each
+as a byte range of its part. Starting to play or jumping anywhere then costs
+one fragment, a few seconds of video.
+
 Streams are copied, never re-encoded. The work per segment does not depend on
 how long the session already is.
 """
@@ -48,6 +54,11 @@ CURSOR_EVENTS = ".mouseMoveToMacroEvents.jsonl"
 # negative, which lets the first frame of a part sit exactly at the part's
 # start although frames are stored in decode order.
 _MOVFLAGS = "frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets+skip_trailer+frag_discont"
+# A fragment starts at a keyframe, but not at every one: an encoder may put
+# keyframes a few frames apart (scene changes, all-intra settings), and a
+# playlist entry per tenth of a second would mean a request per tenth of a
+# second. Entries are at least this long, video permitting.
+ENTRY_SECONDS = 2.0
 
 
 def _replace(path: Path, text: str) -> None:
@@ -73,6 +84,64 @@ def _first_fragment_offset(path: Path) -> int:
                 raise ValueError(f"{path.name}: malformed MP4")
             offset += size
             f.seek(offset)
+
+
+def _boxes(f, start: int, end: int):
+    """(type, offset, size) of the boxes between two offsets of an open file."""
+    offset = start
+    while offset + 8 <= end:
+        f.seek(offset)
+        head = f.read(16)
+        size, kind = struct.unpack_from(">I4s", head)
+        if size == 1 and len(head) == 16:
+            size = struct.unpack_from(">Q", head, 8)[0]
+        if size < 8:
+            raise ValueError("malformed MP4")
+        yield kind, offset, size
+        offset += size
+
+
+def part_fragments(path: Path, timescale: int, start: Fraction, duration: Fraction) -> list[dict]:
+    """The fragments of a part, as byte ranges with their length in seconds.
+
+    The muxer starts a fragment at every video keyframe, so each one can be
+    played on its own. `start` and `duration` are the part's, in seconds; a
+    fragment lasts until the next one starts.
+    """
+    size = path.stat().st_size
+    found: list[tuple[int, Fraction]] = []  # offset, start in seconds
+    with path.open("rb") as f:
+        for kind, offset, length in list(_boxes(f, 0, size)):
+            if kind != b"moof":
+                continue
+            begins = None
+            for inner, at, inner_size in list(_boxes(f, offset + 8, offset + length)):
+                if inner != b"traf":
+                    continue
+                track = decode_time = None
+                for leaf, leaf_at, _ in list(_boxes(f, at + 8, at + inner_size)):
+                    f.seek(leaf_at + 8)
+                    if leaf == b"tfhd":
+                        track = struct.unpack(">I", f.read(8)[4:])[0]
+                    elif leaf == b"tfdt":
+                        version = f.read(4)[0]
+                        decode_time = struct.unpack(">Q" if version else ">I", f.read(8 if version else 4))[0]
+                if track == 1 and decode_time is not None:  # the video is the first track
+                    begins = Fraction(decode_time, timescale)
+            if begins is None:  # sound only: it goes with the fragment before it
+                if not found:
+                    begins = start
+                else:
+                    continue
+            found.append((offset, begins))
+    if not found:
+        raise ValueError(f"{path.name}: no fragments")
+    out = []
+    for i, (offset, begins) in enumerate(found):
+        until = found[i + 1][1] if i + 1 < len(found) else start + duration
+        next_offset = found[i + 1][0] if i + 1 < len(found) else size
+        out.append({"offset": offset, "size": next_offset - offset, "duration_s": float(max(until - begins, Fraction(0)))})
+    return out
 
 
 def export_part(session: gr.Session, seg: gr.Segment, parts_dir: Path) -> dict:
@@ -101,7 +170,12 @@ def export_part(session: gr.Session, seg: gr.Segment, parts_dir: Path) -> dict:
     notes: list[str] = []
     vi = extra = 0
     last = recs[0].pts
-    out = av.open(str(whole), mode="w", format="mp4", options={"movflags": _MOVFLAGS})
+    out = av.open(
+        str(whole),
+        mode="w",
+        format="mp4",
+        options={"movflags": _MOVFLAGS, "min_frag_duration": str(int(ENTRY_SECONDS * 1_000_000))},
+    )
     try:
         with av.open(str(video)) as src:
             v_in = src.streams.video[0]
@@ -113,6 +187,11 @@ def export_part(session: gr.Session, seg: gr.Segment, parts_dir: Path) -> dict:
                 s = _add_stream(out, a)
                 s.time_base = a.time_base
                 a_out.append(s)
+            # A bit rate would be written into the header, and it differs
+            # from segment to segment. Without it every part of a session
+            # has the same header and a player sets up its decoder once.
+            for s in (v_out, *a_out):
+                s.codec_context.bit_rate = 0
             a_dur = [1] * len(a_in)
             for packet in src.demux(v_in, *a_in):
                 if packet.size == 0 or packet.dts is None and packet.pts is None:
@@ -165,23 +244,46 @@ def export_part(session: gr.Session, seg: gr.Segment, parts_dir: Path) -> dict:
     finally:
         whole.unlink(missing_ok=True)
 
+    # From the first frame to the end of the last one that is there.
+    duration = Fraction(last - recs[0].pts + num, den)
     return {
         "index": seg.index,
         "file": name,
         "init": init_name,
         "frames": vi,
-        # From the first frame to the end of the last one that is there.
-        "duration_s": float(Fraction(last - recs[0].pts + num, den)),
+        "start_s": float(Fraction(recs[0].pts, den)),
+        "duration_s": float(duration),
         "bytes": (parts_dir / name).stat().st_size,
+        "fragments": part_fragments(parts_dir / name, den * 256, Fraction(recs[0].pts, den), duration),
         "notes": notes,
     }
 
 
+def playlist_entries(fragments: list[dict]) -> list[dict]:
+    """Fragments that follow one another, joined until an entry is at least
+    ENTRY_SECONDS long. They are adjacent in the file, so an entry is still
+    one byte range that starts with a keyframe."""
+    entries: list[dict] = []
+    for fragment in fragments:
+        if entries and entries[-1]["duration_s"] < ENTRY_SECONDS:
+            entries[-1]["size"] += fragment["size"]
+            entries[-1]["duration_s"] += fragment["duration_s"]
+        else:
+            entries.append(dict(fragment))
+    # A short tail joins the entry before it rather than standing alone.
+    if len(entries) > 1 and entries[-1]["duration_s"] < ENTRY_SECONDS / 2:
+        tail = entries.pop()
+        entries[-1]["size"] += tail["size"]
+        entries[-1]["duration_s"] += tail["duration_s"]
+    return entries
+
+
 def playlist_text(key: str, parts: list[dict]) -> str:
+    longest = max(e["duration_s"] for p in parts for e in playlist_entries(p["fragments"]))
     lines = [
         "#EXTM3U",
         "#EXT-X-VERSION:7",
-        f"#EXT-X-TARGETDURATION:{max(1, math.ceil(max(p['duration_s'] for p in parts)))}",
+        f"#EXT-X-TARGETDURATION:{max(1, math.ceil(longest))}",
         "#EXT-X-MEDIA-SEQUENCE:0",
         "#EXT-X-PLAYLIST-TYPE:VOD",
         "#EXT-X-INDEPENDENT-SEGMENTS",
@@ -191,8 +293,10 @@ def playlist_text(key: str, parts: list[dict]) -> str:
         if part["init"] != init:
             init = part["init"]
             lines.append(f'#EXT-X-MAP:URI="{key}{PARTS}/{init}"')
-        lines.append(f"#EXTINF:{part['duration_s']:.6f},")
-        lines.append(f"{key}{PARTS}/{part['file']}")
+        for entry in playlist_entries(part["fragments"]):
+            lines.append(f"#EXTINF:{entry['duration_s']:.6f},")
+            lines.append(f"#EXT-X-BYTERANGE:{entry['size']}@{entry['offset']}")
+            lines.append(f"{key}{PARTS}/{part['file']}")
     # Each playlist is a whole video of what has arrived, not a live stream:
     # a player shows all of it and does not wait for more.
     lines.append("#EXT-X-ENDLIST")
@@ -261,6 +365,15 @@ def advance(
             break
 
     parts = state["parts"]
+    # Parts written before the playlist listed fragments: look into them now.
+    den = session.timebase[1]
+    for part in parts:
+        if "fragments" not in part:
+            begins = Fraction(by_index[part["index"]].info["first_pts"], den)
+            part["fragments"] = part_fragments(
+                parts_dir / part["file"], den * 256, begins, Fraction(part["duration_s"]).limit_denominator(den * 256)
+            )
+            changed = True
     if parts and (changed or not (folder / f"{key}{PLAYLIST}").exists()):
         session.segments = [by_index[p["index"]] for p in parts]
         macro, cursor = convert_events(session, {p["index"]: p["frames"] for p in parts})
