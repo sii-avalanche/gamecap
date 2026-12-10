@@ -23,7 +23,10 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <ctime>
 #include <string>
+#include <thread>
 
 #include <obs.h>
 #include <util/platform.h>
@@ -60,6 +63,37 @@ static obs_module_t *load_module(const std::string &bin, const std::string &data
 		return nullptr;
 	}
 	return module;
+}
+
+// Plays the uploader for the settings window: once settings with the test
+// token have been saved, it reports, for exactly those settings, that the
+// server does not know the token and two sessions are waiting.
+static void fake_uploader(std::string config_path)
+{
+	for (int i = 0; i < 100; i++) {
+		os_sleep_ms(50);
+		obs_data_t *cfg = obs_data_create_from_json_file(config_path.c_str());
+		if (!cfg)
+			continue;
+		const long long stamp = obs_data_get_int(cfg, "settings_stamp");
+		const bool ours = strcmp(obs_data_get_string(cfg, "token"), "gc_harness") == 0;
+		std::string dir = obs_data_get_string(cfg, "data_dir");
+		obs_data_release(cfg);
+		if (!stamp || !ours)
+			continue;
+		if (dir.empty())
+			dir = config_path.substr(0, config_path.find_last_of("/\\"));
+		obs_data_t *status = obs_data_create();
+		obs_data_set_int(status, "updated_unix", (long long)time(nullptr));
+		obs_data_set_string(status, "state", "rejected");
+		obs_data_set_string(status, "code", "token_unknown");
+		obs_data_set_string(status, "message", "server returned 401");
+		obs_data_set_int(status, "pending_sessions", 2);
+		obs_data_set_int(status, "settings_stamp", stamp);
+		obs_data_save_json_safe(status, (dir + "/uploader_status.json").c_str(), "tmp", nullptr);
+		obs_data_release(status);
+		return;
+	}
 }
 
 int main(int argc, char **argv)
@@ -168,8 +202,31 @@ int main(int argc, char **argv)
 	{
 		obs_source_t *ss = obs_source_create_private("gamecap_settings", "settings", nullptr);
 		obs_properties_t *props = ss ? obs_source_properties(ss) : nullptr;
-		const bool ok = props && obs_properties_get(props, "segment_seconds") &&
-				obs_properties_get(props, "data_dir") && obs_properties_get(props, "server_url");
+		bool ok = props && obs_properties_get(props, "segment_seconds") &&
+			  obs_properties_get(props, "data_dir") && obs_properties_get(props, "server_url") &&
+			  obs_properties_get(props, "token") && obs_properties_get(props, "nickname") &&
+			  obs_properties_get(props, "upload_status");
+
+		// "Save and check upload": the token typed into the window is
+		// saved, and what the uploader then reports shows in the window.
+		obs_property_t *check = props ? obs_properties_get(props, "check_upload") : nullptr;
+		if (ok && check) {
+			obs_data_t *typed = obs_source_get_settings(ss);
+			obs_data_set_string(typed, "token", " gc_harness ");
+			obs_data_set_string(typed, "nickname", "harness");
+			char *config_path = obs_module_get_config_path(plugin, "config.json");
+			std::thread uploader(fake_uploader, std::string(config_path));
+			bfree(config_path);
+			const bool rebuild = obs_property_button_clicked(check, ss);
+			uploader.join();
+			const std::string shown = obs_data_get_string(typed, "upload_status");
+			obs_data_release(typed);
+			printf("[harness] upload status: %s\n", shown.c_str());
+			ok = rebuild && shown.find("does not know this token") != std::string::npos &&
+			     shown.find("2 session") != std::string::npos;
+		} else {
+			ok = false;
+		}
 		obs_properties_destroy(props);
 		obs_data_t *ns = obs_data_create();
 		obs_data_set_int(ns, "segment_seconds", 30);

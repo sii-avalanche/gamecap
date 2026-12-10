@@ -12,6 +12,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,6 +36,11 @@ type mockServer struct {
 	failAll   bool
 	full      bool // the disk is full: chunks are refused, everything else works
 	bytesRecv map[string]int64
+
+	token      string // when set, only requests with this token are taken
+	oldServer  bool   // a server from before tokens: it does not know "hello"
+	nickname   string // the nickname the last accepted request came with
+	helloCalls int
 }
 
 func newMockServer() *mockServer {
@@ -60,6 +66,26 @@ func (m *mockServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		json.NewEncoder(w).Encode(v)
+	}
+	if m.token != "" {
+		switch r.Header.Get("Authorization") {
+		case "Bearer " + m.token:
+		case "":
+			writeJSON(http.StatusUnauthorized, map[string]string{"error": "a token is required", "code": "token_required"})
+			return
+		default:
+			writeJSON(http.StatusUnauthorized, map[string]string{"error": "unknown token", "code": "token_unknown"})
+			return
+		}
+	}
+	m.nickname, _ = url.PathUnescape(r.Header.Get("X-Gamecap-Nickname"))
+	if len(parts) == 1 && parts[0] == "hello" && r.Method == http.MethodPost && !m.oldServer {
+		m.helloCalls++
+		writeJSON(200, map[string]any{
+			"tokens_required": m.token != "",
+			"contributor":     map[string]string{"id": "abcd1234", "nickname": m.nickname},
+		})
+		return
 	}
 	body, _ := io.ReadAll(r.Body)
 
@@ -511,10 +537,171 @@ func TestMissingVideoStillUploadsLogs(t *testing.T) {
 	}
 }
 
+func (f *fixture) status() uploadState {
+	f.t.Helper()
+	var st uploadState
+	raw, err := os.ReadFile(filepath.Join(f.root, statusFileName))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &st); err != nil {
+		f.t.Fatal(err)
+	}
+	return st
+}
+
+func (f *fixture) configure(change func(*Config)) {
+	cfg := f.up.Cfg
+	change(&cfg)
+	f.up.SetConfig(cfg)
+}
+
+func TestTokenAndNicknameGoWithEveryRequest(t *testing.T) {
+	f := newFixture(t)
+	f.server.token = "gc_right"
+	f.configure(func(c *Config) { c.Token, c.Nickname = "gc_right", "小明 Ann" })
+	v0 := f.addSegment("s1", 0, 2500)
+	f.addManifest("s1", 1)
+
+	// The server is asked before there is anything to send.
+	if st := f.run(); st.Errors != 0 || st.UploadPending {
+		t.Fatalf("status %+v", st)
+	}
+	sameFile(t, v0, f.serverFile("s1", 0, "video"))
+	if f.server.nickname != "小明 Ann" {
+		t.Fatalf("server saw nickname %q", f.server.nickname)
+	}
+	got := f.status()
+	if got.State != stateOK || !got.TokensRequired || got.Nickname != "小明 Ann" || got.Pending != 0 || got.LastUploadUnix == 0 {
+		t.Fatalf("status file %+v", got)
+	}
+	f.run()
+	if f.server.helloCalls != 1 {
+		t.Fatalf("asked the server %d times, want once", f.server.helloCalls)
+	}
+}
+
+// A token the server does not know: the user is told why, nothing is sent
+// and nothing is deleted, and the right token sends everything.
+func TestWrongTokenIsReportedAndNothingIsLost(t *testing.T) {
+	f := newFixture(t)
+	f.server.token = "gc_right"
+	v0 := f.addSegment("s1", 0, 2500)
+	f.addManifest("s1", 1)
+
+	for _, tc := range []struct{ token, code string }{{"", "token_required"}, {"gc_wrong", "token_unknown"}} {
+		f.configure(func(c *Config) { c.Token, c.Nickname = tc.token, "ann" })
+		st := f.run()
+		if st.Errors == 0 || !st.UploadPending {
+			t.Fatalf("token %q: status %+v", tc.token, st)
+		}
+		got := f.status()
+		if got.State != stateRejected || got.Code != tc.code || got.Pending != 1 {
+			t.Fatalf("token %q: status file %+v", tc.token, got)
+		}
+	}
+	f.now = f.now.Add(24 * time.Hour)
+	f.run()
+	if f.server.putCalls != 0 || len(f.server.meta) != 0 {
+		t.Fatal("something was sent without a good token")
+	}
+	if !exists(v0) {
+		t.Fatal("deleted a video that was never uploaded")
+	}
+
+	f.configure(func(c *Config) { c.Token = "gc_right" })
+	if st := f.run(); st.Errors != 0 || st.UploadPending {
+		t.Fatalf("status %+v", st)
+	}
+	sameFile(t, v0, f.serverFile("s1", 0, "video"))
+	if got := f.status(); got.State != stateOK || got.Code != "" || got.Message != "" || got.Pending != 0 {
+		t.Fatalf("status file %+v", got)
+	}
+}
+
+// A token that is turned off while uploads are going on.
+func TestTokenRefusedLaterIsReported(t *testing.T) {
+	f := newFixture(t)
+	f.server.token = "gc_right"
+	f.configure(func(c *Config) { c.Token, c.Nickname = "gc_right", "ann" })
+	f.run()
+	f.addSegment("s1", 0, 2500)
+	f.addManifest("s1", 1)
+	f.server.token = "gc_other"
+	if st := f.run(); st.Errors == 0 {
+		t.Fatalf("status %+v", st)
+	}
+	if got := f.status(); got.State != stateRejected || got.Code != "token_unknown" || got.Pending != 1 {
+		t.Fatalf("status file %+v", got)
+	}
+}
+
+func TestStatusFileSaysWhatIsWrong(t *testing.T) {
+	f := newFixture(t)
+	f.addSegment("s1", 0, 800)
+	f.addManifest("s1", 1)
+
+	f.server.failAll = true
+	f.run()
+	if got := f.status(); got.State != stateError || got.Pending != 1 || got.Message == "" {
+		t.Fatalf("server in trouble: %+v", got)
+	}
+	f.http.Close()
+	f.run()
+	if got := f.status(); got.State != stateUnreachable || got.Pending != 1 {
+		t.Fatalf("server gone: %+v", got)
+	}
+	f.configure(func(c *Config) { c.ServerURL = "" })
+	f.run()
+	if got := f.status(); got.State != stateNoServer || got.Message != "" {
+		t.Fatalf("no server: %+v", got)
+	}
+}
+
+// A server from before tokens neither knows the question nor asks for a token.
+func TestOldServerStillTakesUploads(t *testing.T) {
+	f := newFixture(t)
+	f.server.oldServer = true
+	f.configure(func(c *Config) { c.Token, c.Nickname = "gc_any", "ann" })
+	v0 := f.addSegment("s1", 0, 800)
+	f.addManifest("s1", 1)
+	if st := f.run(); st.Errors != 0 || st.UploadPending {
+		t.Fatalf("status %+v", st)
+	}
+	sameFile(t, v0, f.serverFile("s1", 0, "video"))
+	if got := f.status(); got.State != stateOK || got.TokensRequired {
+		t.Fatalf("status file %+v", got)
+	}
+}
+
+func TestStatusFileIsWrittenWhenItChangesAndNowAndThen(t *testing.T) {
+	f := newFixture(t)
+	f.run()
+	first := f.status()
+	f.now = f.now.Add(10 * time.Second)
+	f.run()
+	if got := f.status(); got.UpdatedUnix != first.UpdatedUnix {
+		t.Fatal("rewritten although nothing changed")
+	}
+	f.now = f.now.Add(2 * time.Minute)
+	f.run()
+	second := f.status()
+	if second.UpdatedUnix == first.UpdatedUnix {
+		t.Fatal("not refreshed after two minutes")
+	}
+	// Saved settings show in the status at once, also when nothing else changed.
+	f.configure(func(c *Config) { c.SettingsStamp = 42 })
+	f.now = f.now.Add(time.Second)
+	f.run()
+	if got := f.status(); got.SettingsStamp != 42 || got.UpdatedUnix == second.UpdatedUnix {
+		t.Fatalf("status file %+v", got)
+	}
+}
+
 func TestLoadConfigDefaults(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	os.WriteFile(path, []byte(`{"server_url":" http://example.test:8080/ ","data_dir":"","enabled":true}`), 0o644)
+	os.WriteFile(path, []byte(`{"server_url":" http://example.test:8080/ ","data_dir":"","enabled":true,"token":" gc_x\n","nickname":" ann "}`), 0o644)
 	cfg, err := LoadConfig(path)
 	if err != nil {
 		t.Fatal(err)
@@ -524,6 +711,9 @@ func TestLoadConfigDefaults(t *testing.T) {
 	}
 	if cfg.DataDir != dir || cfg.RetentionMinutes != 10 {
 		t.Fatalf("defaults wrong: %+v", cfg)
+	}
+	if cfg.Token != "gc_x" || cfg.Nickname != "ann" {
+		t.Fatalf("token %q nickname %q", cfg.Token, cfg.Nickname)
 	}
 }
 

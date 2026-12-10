@@ -16,6 +16,14 @@ type Config struct {
 	RetentionMinutes int    `json:"retention_minutes"`
 	DiskQuotaGB      int    `json:"disk_quota_gb"`
 	ClientID         string `json:"client_id"`
+	// Who is uploading: the token the server's operator handed out, and
+	// the name the uploads show under.
+	Token    string `json:"token"`
+	Nickname string `json:"nickname"`
+	// Changed by the plugin whenever it saves the settings. It is copied
+	// into the status file, so the settings window can tell a status that
+	// belongs to what it has just saved from an older one.
+	SettingsStamp int64 `json:"settings_stamp"`
 }
 
 func (c Config) Retention() time.Duration {
@@ -38,6 +46,8 @@ func LoadConfig(path string) (Config, error) {
 		return cfg, err
 	}
 	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
+	cfg.Token = strings.TrimSpace(cfg.Token)
+	cfg.Nickname = strings.TrimSpace(cfg.Nickname)
 	if cfg.DataDir == "" {
 		cfg.DataDir = filepath.Dir(path)
 	}

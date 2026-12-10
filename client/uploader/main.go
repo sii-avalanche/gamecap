@@ -31,6 +31,37 @@ func openLog(dataDir string) io.Writer {
 	return io.MultiWriter(os.Stderr, f)
 }
 
+func modTime(path string) time.Time {
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
+}
+
+// waitForChange waits for `delay`, or less when the file at `path` is
+// written meanwhile; it reports whether that happened.
+func waitForChange(ctx context.Context, delay time.Duration, path string, since time.Time) bool {
+	deadline := time.Now().Add(delay)
+	for {
+		step := time.Until(deadline)
+		if step <= 0 {
+			return false
+		}
+		if step > time.Second {
+			step = time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(step):
+		}
+		if !modTime(path).Equal(since) {
+			return true
+		}
+	}
+}
+
 func main() {
 	configPath := flag.String("config", "", "path to the plugin's config.json")
 	parentPID := flag.Int("parent-pid", 0, "exit once this process is gone and all work is done")
@@ -69,6 +100,7 @@ func main() {
 	var parentGoneSince time.Time
 	for {
 		// The settings file may be edited while we run.
+		configAt := modTime(*configPath)
 		if fresh, err := LoadConfig(*configPath); err == nil {
 			u.SetConfig(fresh)
 		}
@@ -96,9 +128,10 @@ func main() {
 		} else {
 			delay = 2 * time.Second
 		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(delay):
+		// New settings are tried at once, however long the wait after
+		// errors has become: the user may just have corrected the token.
+		if waitForChange(ctx, delay, *configPath, configAt) {
+			delay = 2 * time.Second
 		}
 	}
 	logger.Printf("gamecap-uploader exiting")

@@ -47,6 +47,7 @@ PLAYLIST = ".m3u8"
 PARTS = ".parts"
 MACRO_EVENTS = ".macroEvents.jsonl"
 CURSOR_EVENTS = ".mouseMoveToMacroEvents.jsonl"
+DESCRIPTION = ".json"
 
 # A fragment per keyframe, nothing in the header that depends on the samples
 # (so every part of a session has the same header), timestamps kept as given
@@ -305,7 +306,7 @@ def playlist_text(key: str, parts: list[dict]) -> str:
 
 def partial_paths(folder: Path, key: str) -> list[Path]:
     """Everything this module keeps for one session in its game folder."""
-    return [folder / f"{key}{suffix}" for suffix in (PLAYLIST, PARTS, MACRO_EVENTS, CURSOR_EVENTS)]
+    return [folder / f"{key}{suffix}" for suffix in (PLAYLIST, PARTS, MACRO_EVENTS, CURSOR_EVENTS, DESCRIPTION)]
 
 
 def remove_partial(folder: Path, key: str, keep_events: bool = False) -> None:
@@ -313,7 +314,8 @@ def remove_partial(folder: Path, key: str, keep_events: bool = False) -> None:
     (folder / f"{key}{PLAYLIST}").unlink(missing_ok=True)
     shutil.rmtree(folder / f"{key}{PARTS}", ignore_errors=True)
     if not keep_events:
-        for suffix in (MACRO_EVENTS, CURSOR_EVENTS):
+        # The single MP4 went to another folder; nothing of the session stays here.
+        for suffix in (MACRO_EVENTS, CURSOR_EVENTS, DESCRIPTION):
             (folder / f"{key}{suffix}").unlink(missing_ok=True)
 
 

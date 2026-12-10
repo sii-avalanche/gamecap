@@ -37,6 +37,32 @@ uv run --no-sync gamecap-server --data /srv/gamecap --port 8080
 | `--workers` | `min(CPU 核数, 4)` | 增量分段导出的并发子进程数 |
 | `--finish-workers` | `1` | 已完成会话校验与最终合并的并发子进程数 |
 | `--min-free-gb` | `5.0` | 最低磁盘剩余空间（GiB）；低于此值时上传返回 `507` 且导出暂缓 |
+| `--tokens` | *（不启用）* | 令牌文件；给出后只接受带有效令牌的上传（见下节），文件不存在时自动创建 |
+
+---
+
+## 贡献者与令牌
+
+想区分不同人上传的数据时，给每个人发一个令牌，并让 server 只接受带令牌的上传：
+
+```bash
+# 生成 3 个令牌（打印出来，同时写进文件）
+uv run gamecap-server token add --tokens /srv/gamecap/tokens.json -n 3 --note "第一批"
+
+# 带上 --tokens 启动后，没有有效令牌的上传会被拒绝
+uv run gamecap-server --data /srv/gamecap --tokens /srv/gamecap/tokens.json
+
+uv run gamecap-server token list    --tokens /srv/gamecap/tokens.json   # 编号、状态、令牌、昵称、备注
+uv run gamecap-server token disable --tokens /srv/gamecap/tokens.json <令牌、编号或昵称>
+uv run gamecap-server token enable  --tokens /srv/gamecap/tokens.json <令牌、编号或昵称>
+```
+
+- **令牌文件是明文 JSON**，可以直接用编辑器改（增删令牌、把 `enabled` 改成 `false`、写备注）。server 每次校验前检查文件是否变化，改完不用重启。文件权限为仅所有者可读写；能读到它的人可以冒充任何贡献者，不要放进导出目录。
+- **昵称由录制者自己填**。录制者在插件设置里填令牌和昵称各一次；令牌第一次使用时昵称写进令牌文件，以后录制者改了昵称，文件和他已经上传的所有数据都跟着改。在文件里手工改昵称不会长久：录制者下次上传时会被他填的昵称覆盖。
+- **导出目录里的说明文件**：每个会话旁边有一个 `<session_id>.json`，其中 `contributor` 是昵称，`contributor_id` 是由令牌算出来的 8 位编号（昵称重复时靠它区分）。这个文件里别人写的其他字段（如 `split`、`keys`）会保留。查看页面用它显示每个视频是谁贡献的。
+- **不带 `--tokens` 启动**时行为和以前一样，不校验；录制者填了昵称的话照样记录和显示，但没有人核实过。
+- **启用后旧版客户端无法上传**，录像留在录制机本地不会丢，升级并填好令牌后自动补传。
+- 令牌随请求明文传输。server 暴露在公网时，请在前面加一层 HTTPS 反向代理。
 
 ---
 
@@ -56,6 +82,7 @@ uv run --no-sync gamecap-server --data /srv/gamecap --port 8080
     <session_id>.mp4                    # 最终无损合并视频
     <session_id>.macroEvents.jsonl
     <session_id>.mouseMoveToMacroEvents.jsonl
+    <session_id>.json                   # 说明文件：贡献者昵称与编号（其他工具写入的字段会保留）
     <session_id>.m3u8                   # 接收中的临时 HLS 播放列表（完成后删除）
     <session_id>.parts/                 # 接收中的临时 CMAF 分段（完成后删除）
 ```

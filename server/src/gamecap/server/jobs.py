@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import export_partial
+from .. import export_lumine, export_partial
 from .storage import Storage
 from .worker import InProcessRunner, SubprocessRunner, WorkerError
 
@@ -81,6 +81,33 @@ class Jobs:
 
     def session_complete(self, sid: str) -> None:
         self._want(sid, FINISH)
+
+    def contributor_renamed(self, contributor: dict) -> None:
+        """Gives the new nickname to everything this contributor has sent,
+        so that one person does not show under two names."""
+        for state in self.storage.list_sessions():
+            have = state.get("contributor") or {}
+            if have.get("id") != contributor["id"] or have.get("nickname") == contributor["nickname"]:
+                continue
+            self.storage.update_state(state["session_id"], contributor=dict(contributor))
+            self._describe(state["session_id"])
+
+    def _describe(self, sid: str) -> None:
+        """Writes who contributed a session next to its export."""
+        state = self.storage.load_state(sid)
+        contributor = state.get("contributor") or {}
+        video = (state.get("export") or {}).get("video")
+        partial = state.get("partial") or {}
+        folder = Path(video).parent if video else Path(partial["folder"]) if partial.get("playlist") else None
+        if folder is None or not contributor.get("nickname") or not folder.is_dir():
+            return
+        fields = {"contributor": contributor["nickname"]}
+        if contributor.get("id"):
+            fields["contributor_id"] = contributor["id"]
+        try:
+            export_lumine.update_description(folder, sid, **fields)
+        except (OSError, ValueError) as err:
+            log.warning("session %s: its contributor was not written next to the export: %s", sid, err)
 
     def enqueue_unfinished(self) -> None:
         """Queues whatever a stopped server left undone."""
@@ -240,6 +267,7 @@ class Jobs:
             log.warning("session %s: partial export failed: %s", sid, err)
             partial = dict(state.get("partial") or {}, error=str(err), updated_at=time.time())
         self.storage.update_state(sid, partial=partial)
+        self._describe(sid)
         if partial.get("failed"):
             log.warning("session %s: partial export stopped: %s", sid, partial["failed"])
         log.info("session %s: partial export has %d segment(s)", sid, len(partial.get("parts") or []))
@@ -309,6 +337,7 @@ class Jobs:
             export_partial.remove_partial(folder, sid, keep_events=folder == Path(export["video"]).parent)
             fields["partial"] = None
         self.storage.update_state(sid, **fields)
+        self._describe(sid)
 
 
 __all__ = ["Jobs", "InProcessRunner", "SubprocessRunner"]

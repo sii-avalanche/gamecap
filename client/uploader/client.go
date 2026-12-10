@@ -21,6 +21,8 @@ const userAgent = "gamecap-uploader/" + version
 type Client struct {
 	Base      string // server_url, no trailing slash
 	ClientID  string
+	Token     string // sent as "Authorization: Bearer"; empty for a server without tokens
+	Nickname  string
 	HTTP      *http.Client
 	ChunkSize int64
 }
@@ -43,6 +45,16 @@ func (e *httpError) Error() string {
 	return fmt.Sprintf("server returned %d: %s", e.Status, e.Body)
 }
 
+// Code is the short reason a server gives with some refusals, such as
+// "token_unknown".
+func (e *httpError) Code() string {
+	var body struct {
+		Code string `json:"code"`
+	}
+	json.Unmarshal([]byte(e.Body), &body)
+	return body.Code
+}
+
 func (c *Client) url(parts ...string) string {
 	u := c.Base + "/api/v1"
 	for _, p := range parts {
@@ -63,6 +75,13 @@ func (c *Client) do(ctx context.Context, method, u string, body io.Reader, conte
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("X-Gamecap-Client", c.ClientID)
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	if c.Nickname != "" {
+		// Header values are ASCII; the server undoes the escaping.
+		req.Header.Set("X-Gamecap-Nickname", url.PathEscape(c.Nickname))
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -79,6 +98,24 @@ func (c *Client) do(ctx context.Context, method, u string, body io.Reader, conte
 		return json.Unmarshal(data, out)
 	}
 	return nil
+}
+
+type helloReply struct {
+	TokensRequired bool `json:"tokens_required"`
+	Contributor    struct {
+		ID       string `json:"id"`
+		Nickname string `json:"nickname"`
+	} `json:"contributor"`
+}
+
+// Hello asks the server whether it takes uploads from us, before there is
+// anything to send, and tells it our nickname.
+func (c *Client) Hello(ctx context.Context) (helloReply, error) {
+	var reply helloReply
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	err := c.do(ctx, http.MethodPost, c.url("hello"), nil, "", &reply)
+	return reply, err
 }
 
 func (c *Client) PutMeta(ctx context.Context, sid string, meta []byte) error {

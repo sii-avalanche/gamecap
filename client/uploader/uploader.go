@@ -32,6 +32,12 @@ type Uploader struct {
 
 	metaSent    map[string]string // session id -> digest of the meta.json last sent
 	quotaWarned time.Time
+
+	greeted     bool        // the server has said that it takes our uploads
+	state       uploadState // what the settings window is told
+	written     uploadState // what the status file holds
+	lastFailure string
+	lastUpload  time.Time
 }
 
 // Status summarises one pass over all sessions.
@@ -44,7 +50,7 @@ type Status struct {
 func NewUploader(cfg Config, logger *log.Logger) *Uploader {
 	return &Uploader{
 		Cfg:          cfg,
-		Client:       NewClient(cfg.ServerURL, cfg.ClientID),
+		Client:       newClientFor(cfg),
 		Log:          logger,
 		Now:          time.Now,
 		FileClosed:   fileClosed,
@@ -55,13 +61,22 @@ func NewUploader(cfg Config, logger *log.Logger) *Uploader {
 
 // SetConfig applies a (re)loaded configuration.
 func (u *Uploader) SetConfig(cfg Config) {
-	if cfg.ServerURL != u.Cfg.ServerURL || cfg.ClientID != u.Cfg.ClientID {
+	if cfg.ServerURL != u.Cfg.ServerURL || cfg.ClientID != u.Cfg.ClientID || cfg.Token != u.Cfg.Token ||
+		cfg.Nickname != u.Cfg.Nickname {
 		chunk := u.Client.ChunkSize
-		u.Client = NewClient(cfg.ServerURL, cfg.ClientID)
+		u.Client = newClientFor(cfg)
 		u.Client.ChunkSize = chunk
 		u.metaSent = map[string]string{}
+		u.greeted = false
+		u.lastFailure = ""
 	}
 	u.Cfg = cfg
+}
+
+func newClientFor(cfg Config) *Client {
+	c := NewClient(cfg.ServerURL, cfg.ClientID)
+	c.Token, c.Nickname = cfg.Token, cfg.Nickname
+	return c
 }
 
 func (u *Uploader) RunOnce(ctx context.Context) Status {
@@ -72,6 +87,16 @@ func (u *Uploader) RunOnce(ctx context.Context) Status {
 		st.Errors++
 		return st
 	}
+
+	// Before anything is sent the server is asked whether it takes it. A
+	// wrong token is then known at once, not after the first recording.
+	failed := false
+	online := u.Cfg.ServerURL != ""
+	if online && !u.greet(ctx) {
+		online, failed = false, true
+		st.Errors++
+	}
+	pending := 0
 
 	var localBytes int64
 	for _, dir := range dirs {
@@ -89,13 +114,22 @@ func (u *Uploader) RunOnce(ctx context.Context) Status {
 		}
 
 		if _, done := s.sessionMarker(); !done && u.Cfg.ServerURL != "" {
-			finished, err := u.uploadSession(ctx, s)
-			if err != nil {
-				u.Log.Printf("session %s: %v", s.ID, err)
-				st.Errors++
+			finished := false
+			if online {
+				finished, err = u.uploadSession(ctx, s)
+				if err != nil {
+					u.Log.Printf("session %s: %v", s.ID, err)
+					st.Errors++
+					failed = true
+					u.fail(err)
+					if _, refused := refusal(err); refused {
+						online = false // the others would be refused as well
+					}
+				}
 			}
 			if !finished {
 				st.UploadPending = true
+				pending++
 			}
 		}
 
@@ -111,6 +145,10 @@ func (u *Uploader) RunOnce(ctx context.Context) Status {
 		u.Log.Printf("WARNING: recorded sessions use %.1f GB locally, above the %d GB quota; nothing is deleted before it is uploaded",
 			float64(localBytes)/(1<<30), u.Cfg.DiskQuotaGB)
 	}
+	if !u.lastUpload.IsZero() {
+		u.state.LastUploadUnix = u.lastUpload.Unix()
+	}
+	u.writeStatus(pending, failed)
 	return st
 }
 
@@ -229,6 +267,7 @@ func (u *Uploader) uploadSegment(ctx context.Context, s *Session, seg *SegmentIn
 	if err := writeJSONFile(s.markerPath(seg), marker); err != nil {
 		return err
 	}
+	u.lastUpload = u.Now()
 	u.Log.Printf("session %s segment %d uploaded", s.ID, seg.Index)
 	return nil
 }

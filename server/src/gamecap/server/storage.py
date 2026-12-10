@@ -168,15 +168,26 @@ class Storage:
                 min_free_bytes=self.min_free_bytes,
             )
 
-    def _open_session(self, sid: str, client_id: str) -> dict:
+    def _open_session(self, sid: str, client_id: str, contributor: dict | None = None) -> dict:
         """Returns the session state, creating the session on first contact.
-        A session belongs to the client that started it. Caller holds the lock."""
+        A session belongs to the client that started it, and to the
+        contributor ({"id", "nickname"}) whose token it was started with.
+        Caller holds the lock."""
         directory = self.session_dir(sid)
         path = directory / "server.json"
         if path.exists():
             state = json.loads(path.read_text(encoding="utf-8"))
             if state["client_id"] != client_id:
                 raise Conflict("session belongs to another client")
+            have = state.get("contributor") or {}
+            if contributor and not (have.get("id") and not contributor.get("id")):
+                if have.get("id") and have["id"] != contributor["id"]:
+                    raise Conflict("session belongs to another contributor")
+                # What is known stays where the request says nothing.
+                merged = {**have, **{k: v for k, v in contributor.items() if v}}
+                if merged != have:
+                    state["contributor"] = merged
+                    self._save_state(sid, state)
             return state
         directory.mkdir(parents=True, exist_ok=True)
         state = {
@@ -186,6 +197,8 @@ class Storage:
             "created_at": time.time(),
             "segments": {},
         }
+        if contributor:
+            state["contributor"] = dict(contributor)
         self._save_state(sid, state)
         return state
 
@@ -200,7 +213,9 @@ class Storage:
 
     # -- protocol operations -------------------------------------------------
 
-    def put_meta(self, sid: str, client_id: str, body: bytes) -> None:
+    def put_meta(
+        self, sid: str, client_id: str, body: bytes, contributor: dict | None = None
+    ) -> None:
         try:
             meta = json.loads(body)
         except ValueError:
@@ -208,13 +223,15 @@ class Storage:
         if not isinstance(meta, dict):
             raise StorageError("meta must be a JSON object")
         with self._lock(sid):
-            self._open_session(sid, client_id)
+            self._open_session(sid, client_id, contributor)
             _write_json(self.session_dir(sid) / "meta.json", meta)
 
-    def file_size(self, sid: str, client_id: str, index: int, kind: str) -> int:
+    def file_size(
+        self, sid: str, client_id: str, index: int, kind: str, contributor: dict | None = None
+    ) -> int:
         self._check_segment(index, kind)
         with self._lock(sid):
-            state = self._open_session(sid, client_id)
+            state = self._open_session(sid, client_id, contributor)
             seal = state["segments"].get(str(index))
             if seal:
                 if kind not in seal["files"]:
@@ -225,14 +242,23 @@ class Storage:
                 raise NotFound("no such file")
             return partial.stat().st_size
 
-    def begin_append(self, sid: str, client_id: str, index: int, kind: str, offset: int, incoming: int = 0) -> BinaryIO:
+    def begin_append(
+        self,
+        sid: str,
+        client_id: str,
+        index: int,
+        kind: str,
+        offset: int,
+        incoming: int = 0,
+        contributor: dict | None = None,
+    ) -> BinaryIO:
         """Opens a file of a segment for appending at `offset`, for one
         request to write into as its body arrives. Raises Conflict carrying
         the real size when the offset is not where the file currently ends.
         The caller must hand the file back with end_append()."""
         self._check_segment(index, kind)
         with self._lock(sid):
-            state = self._open_session(sid, client_id)
+            state = self._open_session(sid, client_id, contributor)
             seal = state["segments"].get(str(index))
             if seal:
                 raise Conflict("segment already sealed", size=seal["files"].get(kind, {}).get("size", 0))
@@ -260,26 +286,32 @@ class Storage:
                 self._writing.discard((sid, index, kind))
         return self._partial(sid, index, kind).stat().st_size
 
-    def append(self, sid: str, client_id: str, index: int, kind: str, offset: int, data: bytes) -> int:
+    def append(
+        self, sid: str, client_id: str, index: int, kind: str, offset: int, data: bytes, contributor: dict | None = None
+    ) -> int:
         """Appends a whole chunk at `offset`."""
-        f = self.begin_append(sid, client_id, index, kind, offset, len(data))
+        f = self.begin_append(sid, client_id, index, kind, offset, len(data), contributor)
         try:
             f.write(data)
         finally:
             size = self.end_append(sid, index, kind, f)
         return size
 
-    def delete_file(self, sid: str, client_id: str, index: int, kind: str) -> None:
+    def delete_file(
+        self, sid: str, client_id: str, index: int, kind: str, contributor: dict | None = None
+    ) -> None:
         self._check_segment(index, kind)
         with self._lock(sid):
-            state = self._open_session(sid, client_id)
+            state = self._open_session(sid, client_id, contributor)
             if str(index) in state["segments"]:
                 raise Conflict("segment already sealed")
             if (sid, index, kind) in self._writing:
                 raise Conflict("another request is writing this file")
             self._partial(sid, index, kind).unlink(missing_ok=True)
 
-    def complete_segment(self, sid: str, client_id: str, index: int, segment: dict, files: dict) -> bool:
+    def complete_segment(
+        self, sid: str, client_id: str, index: int, segment: dict, files: dict, contributor: dict | None = None
+    ) -> bool:
         """Checks the uploaded files against their digests and seals the
         segment. Returns False when it was sealed already."""
         self._check_segment(index)
@@ -291,7 +323,7 @@ class Storage:
             raise StorageError("files must contain frames and events, and optionally video")
 
         with self._lock(sid):
-            state = self._open_session(sid, client_id)
+            state = self._open_session(sid, client_id, contributor)
             if state["status"] != "receiving":
                 raise Conflict("session already completed")
             existing = state["segments"].get(str(index))
@@ -355,10 +387,12 @@ class Storage:
             self._save_state(sid, state, durable=True)
             return True
 
-    def complete_session(self, sid: str, client_id: str, manifest, aborted: bool, segments: list) -> bool:
+    def complete_session(
+        self, sid: str, client_id: str, manifest, aborted: bool, segments: list, contributor: dict | None = None
+    ) -> bool:
         """Marks the session finished. Returns False when it already was."""
         with self._lock(sid):
-            state = self._open_session(sid, client_id)
+            state = self._open_session(sid, client_id, contributor)
             if state["status"] != "receiving":
                 return False
             missing = [i for i in segments if str(i) not in state["segments"]]
@@ -418,6 +452,7 @@ class Storage:
         return {
             "session_id": sid,
             "client_id": state["client_id"],
+            "contributor": (state.get("contributor") or {}).get("nickname") or None,
             "status": state["status"],
             "game": game,
             "segments": len(state["segments"]),

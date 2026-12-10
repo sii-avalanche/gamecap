@@ -15,6 +15,7 @@
 #include "../src/core/input_state.h"
 #include "../src/core/mac_keymap.h"
 #include "../src/core/output_size.h"
+#include "../src/core/upload_status.h"
 #include "../src/core/session_writer.h"
 #include "../src/core/util.h"
 
@@ -492,8 +493,56 @@ static void test_output_size()
 	CHECK(is(output_size_for(0, 0, 1080), 0, 0));
 }
 
+static void test_upload_status()
+{
+	printf("test_upload_status\n");
+	// The key itself, with a marker where a value goes.
+	auto text = [](const char *key) { return std::string("<") + key + ":%1>"; };
+	auto says = [&](const UploadReport &r, const char *want, bool ok) {
+		const UploadStatusText got = describe_upload(r, text);
+		if (got.text != want)
+			printf("  got %s\n", got.text.c_str());
+		return got.text == want && got.ok == ok;
+	};
+	UploadReport r;
+	CHECK(says(r, "<Unknown:%1>", false));
+	r.state = "no_server";
+	CHECK(says(r, "<NoServer:%1>", true));
+
+	r.state = "ok";
+	CHECK(says(r, "<Ok:%1>", true));
+	r.nickname = "ann"; // a server without tokens shows no name: nobody checked it
+	CHECK(says(r, "<Ok:%1>", true));
+	r.tokens_required = true;
+	CHECK(says(r, "<OkAs:ann>", true));
+	r.pending = 3;
+	CHECK(says(r, "<OkAs:ann><Pending:3>", true));
+
+	r.state = "rejected";
+	r.message = "server returned 401: {...}";
+	r.code = "token_unknown";
+	CHECK(says(r, "<TokenUnknown:%1><Kept:3>", false));
+	r.pending = 0;
+	r.code = "token_required";
+	CHECK(says(r, "<TokenRequired:%1>", false));
+	r.code = "token_disabled";
+	CHECK(says(r, "<TokenDisabled:%1>", false));
+	r.code = "nickname_required";
+	CHECK(says(r, "<NicknameRequired:%1>", false));
+	r.code = "something new";
+	CHECK(says(r, "<Refused:server returned 401: {...}>", false));
+
+	r.state = "unreachable";
+	r.message = "dial tcp: connection refused";
+	r.pending = 1;
+	CHECK(says(r, "<Unreachable:dial tcp: connection refused><Kept:1>", false));
+	r.state = "error";
+	CHECK(says(r, "<Error:dial tcp: connection refused><Kept:1>", false));
+}
+
 int main()
 {
+	test_upload_status();
 	test_output_size();
 	test_mac_keymap();
 	test_json_writer();

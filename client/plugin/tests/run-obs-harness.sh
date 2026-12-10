@@ -45,7 +45,8 @@ to_win() { wslpath -m "$1"; }
 
 # The harness saved settings through the plugin's settings source.
 config="$(find "$run_wsl/work/obs-config" -name config.json | head -n 1)"
-if [ -z "$config" ] || ! grep -q '"segment_seconds": 30' "$config" || ! grep -q 'example.test:8080' "$config"; then
+if [ -z "$config" ] || ! grep -q '"segment_seconds": 30' "$config" || ! grep -q 'example.test:8080' "$config" ||
+	! grep -q '"token": "gc_harness"' "$config" || ! grep -q '"nickname": "harness"' "$config"; then
 	echo "settings were not saved to config.json" >&2
 	exit 1
 fi

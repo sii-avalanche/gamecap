@@ -1,6 +1,7 @@
 #include "config.h"
 
 #include <algorithm>
+#include <chrono>
 
 #include <obs-frontend-api.h>
 #include <obs-module.h>
@@ -16,6 +17,15 @@ std::string normalize_dir(std::string s)
 	while (s.size() > 1 && s.back() == '/')
 		s.pop_back();
 	return s;
+}
+
+std::string trimmed(const std::string &s)
+{
+	const char *blank = " \t\r\n";
+	const size_t first = s.find_first_not_of(blank);
+	if (first == std::string::npos)
+		return {};
+	return s.substr(first, s.find_last_not_of(blank) - first + 1);
 }
 
 std::string to_lower(std::string s)
@@ -93,6 +103,8 @@ Config load_config()
 	ensure_int("segment_seconds", cfg.segment_seconds);
 	ensure_int("retention_minutes", cfg.retention_minutes);
 	ensure_string("server_url", "");
+	ensure_string("token", "");
+	ensure_string("nickname", "");
 	ensure_string("data_dir", "");
 	ensure_int("disk_quota_gb", cfg.disk_quota_gb);
 	ensure_bool("game_audio_only", cfg.game_audio_only);
@@ -111,6 +123,8 @@ Config load_config()
 	cfg.segment_seconds = (int)obs_data_get_int(data, "segment_seconds");
 	cfg.retention_minutes = (int)obs_data_get_int(data, "retention_minutes");
 	cfg.server_url = obs_data_get_string(data, "server_url");
+	cfg.token = trimmed(obs_data_get_string(data, "token"));
+	cfg.nickname = trimmed(obs_data_get_string(data, "nickname"));
 	cfg.data_dir = normalize_dir(obs_data_get_string(data, "data_dir"));
 	cfg.disk_quota_gb = (int)obs_data_get_int(data, "disk_quota_gb");
 	cfg.game_audio_only = obs_data_get_bool(data, "game_audio_only");
@@ -153,7 +167,7 @@ Config load_config()
 	return cfg;
 }
 
-void save_config(const Config &cfg)
+long long save_config(const Config &cfg)
 {
 	const std::string dir = config_dir();
 	os_mkdirs(dir.c_str());
@@ -175,15 +189,23 @@ void save_config(const Config &cfg)
 	obs_data_set_int(data, "segment_seconds", cfg.segment_seconds < 5 ? 5 : cfg.segment_seconds);
 	obs_data_set_int(data, "retention_minutes", cfg.retention_minutes < 0 ? 0 : cfg.retention_minutes);
 	obs_data_set_string(data, "server_url", cfg.server_url.c_str());
+	obs_data_set_string(data, "token", trimmed(cfg.token).c_str());
+	obs_data_set_string(data, "nickname", trimmed(cfg.nickname).c_str());
 	obs_data_set_string(data, "data_dir", data_dir.c_str());
 	obs_data_set_string(data, "target_exes", exes.c_str());
 	obs_data_set_int(data, "disk_quota_gb", cfg.disk_quota_gb);
 	obs_data_set_bool(data, "game_audio_only", cfg.game_audio_only);
 	obs_data_set_string(data, "video_codec", cfg.video_codec == "keep" ? "keep" : "hevc");
 	obs_data_set_int(data, "record_height", clamp_record_height(cfg.record_height));
+	// The time, so that no two saves share a stamp.
+	const long long stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+					std::chrono::system_clock::now().time_since_epoch())
+					.count();
+	obs_data_set_int(data, "settings_stamp", stamp);
 
 	obs_data_save_json_pretty_safe(data, path.c_str(), "tmp", "bak");
 	obs_data_release(data);
+	return stamp;
 }
 
 } // namespace gamecap
