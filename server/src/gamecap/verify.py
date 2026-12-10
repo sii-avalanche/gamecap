@@ -106,7 +106,8 @@ def verify(
             max_dev_ns = max(max_dev_ns, dev)
         # When recording stops, the muxer cuts the stream in decode order, so
         # with B-frames the last few display positions can be missing.
-        tail_gaps = sum(1 for a, b in zip(disp[-8:], disp[-7:]) if b.pts - a.pts != num)
+        tail = disp[-8:]
+        tail_gaps = sum(1 for a, b in zip(tail, tail[1:]) if b.pts - a.pts != num)
         if info["final"] and gaps and gaps == tail_gaps:
             rep.note(f"{tag}: recording was cut inside a group of B-frames; the last frames are not contiguous")
         else:

@@ -146,6 +146,35 @@ def test_difference_at_the_very_end_is_tolerated(tmp_path, tail):
     assert abs(keys[-1]["time"] - frame_ms(130)) < 0.01
 
 
+def test_a_very_short_recording_cut_inside_b_frames_is_consistent(tmp_path):
+    """Started and stopped at once: a handful of frames, the last ones in
+    display order never written."""
+
+    class Short(SessionBuilder):
+        SEGMENTS = (6,)
+
+    session = Short(tmp_path / "local")
+    session.build()
+    # Cut the stream after its third packet, the way stopping does: in file
+    # order, so frames that are displayed earlier but stored later are lost.
+    info = session.segments[0]
+    frames = session.dir / info["frames_file"]
+    frames.write_bytes(frames.read_bytes()[: 16 + 24 * 3])
+    info["frame_count"] = 3
+    (session.dir / "seg_00000.json").write_text(json.dumps(info), encoding="utf-8")
+    manifest = json.loads((session.dir / "manifest.json").read_text())
+    manifest["total_frames"] = 3
+    (session.dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    pts = sorted(f.pts for f in gr.Session(session.dir).segments[0].frames())
+    assert pts != [0, 1, 2]  # the cut really left a hole
+    # The video still holds all six packets here; only the frame log matters.
+    report = verify.verify(session.dir, video_dir=tmp_path / "nowhere")
+    gap_errors = [e for e in report.errors if "gap" in e]
+    assert gap_errors == []
+    assert any("cut inside a group of B-frames" in n for n in report.notes)
+
+
 def test_larger_difference_at_the_end_is_an_error(tmp_path):
     session = SessionBuilder(tmp_path / "local", tail=verify.TAIL_SLACK + 1)
     session.build()
