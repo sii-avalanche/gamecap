@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
 import threading
 import time
 from collections import defaultdict
 from pathlib import Path
+from typing import BinaryIO
 
 from .. import reader as gr
 
@@ -49,10 +52,45 @@ class Unprocessable(StorageError):
     status = 422
 
 
-def _write_json(path: Path, value) -> None:
+class InsufficientStorage(StorageError):
+    """The disk is too full to take more. The uploader keeps its files and
+    tries again later, like after any other failure."""
+
+    status = 507
+
+
+def _sync_file(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _sync_dir(path: Path) -> None:
+    """Makes renames and new names in a directory survive a power loss."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return  # not possible on this platform
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _write_json(path: Path, value, durable: bool = False) -> None:
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
+    with tmp.open("w", encoding="utf-8") as f:
+        f.write(json.dumps(value, ensure_ascii=False, indent=1))
+        if durable:
+            f.flush()
+            os.fsync(f.fileno())
     tmp.replace(path)
+    if durable:
+        _sync_dir(path.parent)
 
 
 def sha256_file(path: Path) -> str:
@@ -74,12 +112,16 @@ def safe_video_name(name: str, index: int) -> str:
 
 
 class Storage:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, min_free_bytes: int = 0):
         self.root = Path(root)
         self.sessions_root = self.root / "sessions"
         self.sessions_root.mkdir(parents=True, exist_ok=True)
+        # Uploads are refused while less than this would be left free.
+        self.min_free_bytes = min_free_bytes
         self._locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
         self._locks_guard = threading.Lock()
+        # Files a request is appending to right now.
+        self._writing: set[tuple[str, int, str]] = set()
 
     # -- helpers -----------------------------------------------------------
 
@@ -108,9 +150,23 @@ class Storage:
             raise NotFound("unknown session")
         return json.loads(path.read_text(encoding="utf-8"))
 
-    def _save_state(self, sid: str, state: dict) -> None:
+    def _save_state(self, sid: str, state: dict, durable: bool = False) -> None:
         state["updated_at"] = time.time()
-        _write_json(self._state_path(sid), state)
+        _write_json(self._state_path(sid), state, durable)
+
+    def disk(self) -> dict:
+        """Free space where sessions are stored, and whether uploads are taken."""
+        free = shutil.disk_usage(self.sessions_root).free
+        return {"free_bytes": free, "min_free_bytes": self.min_free_bytes, "accepting_uploads": free >= self.min_free_bytes}
+
+    def check_space(self, incoming: int = 0) -> None:
+        free = shutil.disk_usage(self.sessions_root).free
+        if free - incoming < self.min_free_bytes:
+            raise InsufficientStorage(
+                "not enough free disk space on the server; the upload is refused until there is room again",
+                free_bytes=free,
+                min_free_bytes=self.min_free_bytes,
+            )
 
     def _open_session(self, sid: str, client_id: str) -> dict:
         """Returns the session state, creating the session on first contact.
@@ -169,9 +225,11 @@ class Storage:
                 raise NotFound("no such file")
             return partial.stat().st_size
 
-    def append(self, sid: str, client_id: str, index: int, kind: str, offset: int, data: bytes) -> int:
-        """Appends a chunk at `offset`; raises Conflict carrying the real size
-        when the offset is not where the file currently ends."""
+    def begin_append(self, sid: str, client_id: str, index: int, kind: str, offset: int, incoming: int = 0) -> BinaryIO:
+        """Opens a file of a segment for appending at `offset`, for one
+        request to write into as its body arrives. Raises Conflict carrying
+        the real size when the offset is not where the file currently ends.
+        The caller must hand the file back with end_append()."""
         self._check_segment(index, kind)
         with self._lock(sid):
             state = self._open_session(sid, client_id)
@@ -179,13 +237,37 @@ class Storage:
             if seal:
                 raise Conflict("segment already sealed", size=seal["files"].get(kind, {}).get("size", 0))
             partial = self._partial(sid, index, kind)
-            partial.parent.mkdir(parents=True, exist_ok=True)
             current = partial.stat().st_size if partial.exists() else 0
+            if (sid, index, kind) in self._writing:
+                raise Conflict("another request is writing this file", size=current)
             if offset != current:
                 raise Conflict("offset mismatch", size=current)
-            with partial.open("ab") as f:
-                f.write(data)
-            return current + len(data)
+            self.check_space(incoming)
+            partial.parent.mkdir(parents=True, exist_ok=True)
+            f = partial.open("ab")
+            self._writing.add((sid, index, kind))
+            return f
+
+    def end_append(self, sid: str, index: int, kind: str, f: BinaryIO) -> int:
+        """Closes a file opened by begin_append() and returns its size. What
+        was written stays, also when the request broke off half way: it is
+        the start of what the client meant to send, and the client asks for
+        the size before it continues."""
+        try:
+            f.close()
+        finally:
+            with self._lock(sid):
+                self._writing.discard((sid, index, kind))
+        return self._partial(sid, index, kind).stat().st_size
+
+    def append(self, sid: str, client_id: str, index: int, kind: str, offset: int, data: bytes) -> int:
+        """Appends a whole chunk at `offset`."""
+        f = self.begin_append(sid, client_id, index, kind, offset, len(data))
+        try:
+            f.write(data)
+        finally:
+            size = self.end_append(sid, index, kind, f)
+        return size
 
     def delete_file(self, sid: str, client_id: str, index: int, kind: str) -> None:
         self._check_segment(index, kind)
@@ -193,6 +275,8 @@ class Storage:
             state = self._open_session(sid, client_id)
             if str(index) in state["segments"]:
                 raise Conflict("segment already sealed")
+            if (sid, index, kind) in self._writing:
+                raise Conflict("another request is writing this file")
             self._partial(sid, index, kind).unlink(missing_ok=True)
 
     def complete_segment(self, sid: str, client_id: str, index: int, segment: dict, files: dict) -> bool:
@@ -219,6 +303,8 @@ class Storage:
                     return False  # repeated request for a segment we already hold
                 raise Conflict("segment already sealed with different content")
 
+            if any((sid, index, kind) in self._writing for kind in files):
+                raise Conflict("a file of this segment is still being written")
             mismatch = []
             for kind, expected in files.items():
                 partial = self._partial(sid, index, kind)
@@ -253,16 +339,20 @@ class Storage:
             if "video" not in files:
                 seal["flags"].append("video: not uploaded")
 
+            # Answering "sealed" lets the recording machine delete its copy a
+            # few minutes later, so the data has to be on the disk by then,
+            # not only in memory waiting to be written.
             for kind in files:
+                _sync_file(self._partial(sid, index, kind))
                 self._partial(sid, index, kind).replace(self._sealed_path(sid, index, kind, seal))
             stored = dict(segment)
             stored["video_file"] = seal["video_file"]
             stored["frames_file"] = f"seg_{index:05d}.frames"
             stored["events_file"] = f"seg_{index:05d}.events"
-            _write_json(self.session_dir(sid) / f"seg_{index:05d}.json", stored)
+            _write_json(self.session_dir(sid) / f"seg_{index:05d}.json", stored, durable=True)
 
             state["segments"][str(index)] = seal
-            self._save_state(sid, state)
+            self._save_state(sid, state, durable=True)
             return True
 
     def complete_session(self, sid: str, client_id: str, manifest, aborted: bool, segments: list) -> bool:
@@ -277,10 +367,10 @@ class Storage:
             if manifest is not None:
                 if not isinstance(manifest, dict):
                     raise StorageError("manifest must be a JSON object or null")
-                _write_json(self.session_dir(sid) / "manifest.json", manifest)
+                _write_json(self.session_dir(sid) / "manifest.json", manifest, durable=True)
             state["status"] = "aborted" if aborted else "complete"
             state["completed_at"] = time.time()
-            self._save_state(sid, state)
+            self._save_state(sid, state, durable=True)
             upload = self.session_dir(sid) / ".upload"
             if upload.is_dir():
                 for leftover in upload.iterdir():
@@ -340,5 +430,12 @@ class Storage:
             # Segments that can already be played through the session's
             # playlist while it is still arriving.
             "partial_segments": len((state.get("partial") or {}).get("parts") or []),
+            # Segments that have arrived but are not in the playlist yet:
+            # how far the export is behind while the session is arriving.
+            "pending_segments": (
+                len(state["segments"]) - len((state.get("partial") or {}).get("parts") or [])
+                if state["status"] == "receiving"
+                else 0
+            ),
             "exported": bool((state.get("export") or {}).get("video")),
         }

@@ -40,6 +40,12 @@ def main() -> int:
         default=1,
         help="complete sessions that are checked and joined into one file at the same time (default: %(default)s)",
     )
+    ap.add_argument(
+        "--min-free-gb",
+        type=float,
+        default=5.0,
+        help="refuse uploads, and hold back exports, while less than this much disk space is free (default: %(default)s)",
+    )
     args = ap.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -50,6 +56,7 @@ def main() -> int:
         workers=args.workers,
         finish_workers=args.finish_workers,
         partial=not args.no_partial_export,
+        min_free_bytes=int(args.min_free_gb * (1 << 30)),
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

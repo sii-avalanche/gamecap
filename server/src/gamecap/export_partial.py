@@ -21,6 +21,7 @@ how long the session already is.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -250,6 +251,11 @@ def advance(
         try:
             state["parts"].append(export_part(session, seg, parts_dir))
             changed = True
+        except OSError as err:
+            if err.errno == errno.ENOSPC:
+                raise  # nothing wrong with the segment: it is exported once there is room
+            state["failed"][str(index)] = f"{type(err).__name__}: {err}"
+            break
         except Exception as err:  # one bad segment must not take the others with it
             state["failed"][str(index)] = f"{type(err).__name__}: {err}"
             break
