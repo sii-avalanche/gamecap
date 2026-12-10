@@ -40,15 +40,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest, macos-latest]
     defaults:
       run:
         working-directory: client/uploader
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # go.mod names the oldest Go the code needs. On macOS a current one is
+      # required: programs linked by Go 1.22 lack the LC_UUID load command
+      # and recent macOS refuses to start them.
       - uses: actions/setup-go@v5
         with:
+          go-version: ${{ runner.os == 'macOS' && 'stable' || '' }}
           go-version-file: client/uploader/go.mod
           cache: false
       - name: Formatting
@@ -57,6 +61,57 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - run: go build -o dist/ .
+
+  plugin-macos:
+    name: Plugin on macOS (build and OBS integration test)
+    runs-on: macos-latest
+    env:
+      OBS_LATEST: "33.0.3"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable # see the uploader job
+          cache: false
+      - name: Cache OBS
+        uses: actions/cache@v4
+        with:
+          path: |
+            obs-arm64
+            obs-x86_64
+            obs-latest
+          key: obs-${{ env.OBS_VERSION }}-${{ env.OBS_LATEST }}-macos
+      - name: Get OBS
+        run: |
+          client/plugin/scripts/fetch-obs.sh "$OBS_VERSION" arm64 obs-arm64
+          client/plugin/scripts/fetch-obs.sh "$OBS_VERSION" x86_64 obs-x86_64
+          client/plugin/scripts/fetch-obs.sh "$OBS_LATEST" arm64 obs-latest
+      - name: Build
+        run: |
+          client/plugin/scripts/build-uploader.sh
+          client/plugin/scripts/build.sh --obs-arm64 obs-arm64/OBS.app --obs-x86_64 obs-x86_64/OBS.app --tests
+      - name: Unit tests
+        run: client/plugin/dist/core_tests
+      # Same test as on Windows: the real libobs without its UI records with
+      # file splitting while the plugin is loaded. First inside the OBS the
+      # plugin was built against, then inside the current one, which is also
+      # the first to write hybrid MP4 / MOV files completely.
+      - name: Integration test (MKV, oldest OBS)
+        run: client/plugin/tests/run-obs-harness-mac.sh --obs obs-arm64/OBS.app ffmpeg_muxer mkv
+      - name: Integration test (MKV)
+        run: client/plugin/tests/run-obs-harness-mac.sh --obs obs-latest/OBS.app ffmpeg_muxer mkv
+      - name: Integration test (hybrid MP4)
+        run: client/plugin/tests/run-obs-harness-mac.sh --obs obs-latest/OBS.app mp4_output mp4
+      - name: Integration test (hybrid MOV)
+        run: client/plugin/tests/run-obs-harness-mac.sh --obs obs-latest/OBS.app mov_output mov
+      - name: Package
+        run: client/plugin/scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gamecap-plugin-macos
+          path: client/plugin/dist/gamecap-*-macos-universal.zip
+          if-no-files-found: error
 
   plugin:
     name: Plugin (build and OBS integration test)

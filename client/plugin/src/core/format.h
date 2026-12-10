@@ -63,6 +63,9 @@ enum EventFlags : uint16_t {
 	EVF_E1 = 0x0004,         // EV_KEY: E1 prefix
 	EVF_HORIZONTAL = 0x0002, // EV_MOUSE_WHEEL: horizontal wheel
 	EVF_ABSOLUTE = 0x0002,   // EV_MOUSE_MOVE: derived from an absolute device
+	// EV_MOUSE_MOVE: the system's pointer acceleration is included (macOS,
+	// when the device reports no raw motion).
+	EVF_ACCELERATED = 0x0004,
 	// State record, not an input transition: written at the start of every
 	// segment and whenever focus is gained.
 	EVF_SNAPSHOT = 0x8000,

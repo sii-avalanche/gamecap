@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# macOS: packs the built plugin (with the uploader inside) into a zip that
+# can be installed on another Mac without this repository or any build
+# tools. Build first: build-uploader.sh, then build.sh.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/mac-common.sh"
+
+dist="$plugin_dir/dist"
+bundle="$dist/gamecap.plugin"
+[ -d "$bundle" ] || { echo "$bundle not found; build it first" >&2; exit 1; }
+[ -x "$bundle/Contents/MacOS/gamecap-uploader" ] || { echo "the bundle has no uploader; run build-uploader.sh and build.sh" >&2; exit 1; }
+
+archs="$(lipo -archs "$bundle/Contents/MacOS/gamecap")"
+case "$archs" in
+*arm64*x86_64* | *x86_64*arm64*) suffix="universal" ;;
+*) suffix="$archs" ;;
+esac
+zip="$dist/gamecap-$(gamecap_version)-macos-$suffix.zip"
+
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+cp -R "$bundle" "$stage/gamecap.plugin"
+cp "$plugin_dir/scripts/INSTALL-macOS.txt" "$stage/INSTALL.txt"
+rm -f "$zip"
+# ditto keeps the executable bits; no resource forks or extended attributes.
+ditto -c -k --norsrc --noextattr "$stage" "$zip"
+echo "Packaged $zip"

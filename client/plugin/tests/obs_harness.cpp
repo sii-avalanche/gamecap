@@ -3,18 +3,22 @@
 // plugin DLL is loaded, so the frame log and segment bookkeeping can be
 // checked against the video files that OBS actually wrote.
 //
-// Must run with the OBS "bin/64bit" directory as working directory; see
-// run-obs-harness.sh.
+// Windows: must run with the OBS "bin/64bit" directory as working directory;
+// see run-obs-harness.ps1 / run-obs-harness.sh. macOS: obs_dir is the
+// OBS.app; see run-obs-harness-mac.sh.
 //
 //   obs_harness <obs_dir> <plugin_dll> <plugin_data_dir> <work_dir>
 //               <output_id> <extension> <record_seconds> <segment_seconds>
 //               [encoder_id] [media_file]
 //
 // encoder_id defaults to obs_x264; NVENC encoders are run at CQP 23, the way
-// OBS's simple output mode configures them. With media_file, that video is
-// played as the scene (1080p canvas) instead of a black frame.
+// OBS's simple output mode configures them, VideoToolbox ones with their
+// defaults. With media_file, that video is played as the scene (1080p
+// canvas) instead of a black frame.
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 
 #include <cstdarg>
 #include <cstdio>
@@ -23,8 +27,9 @@
 
 #include <obs.h>
 #include <util/platform.h>
+#include <util/threading.h>
 
-static HANDLE g_stopped;
+static os_event_t *g_stopped;
 
 static void log_handler(int level, const char *fmt, va_list args, void *)
 {
@@ -39,7 +44,7 @@ static void log_handler(int level, const char *fmt, va_list args, void *)
 static void on_stop(void *, calldata_t *cd)
 {
 	printf("[harness] output stopped, code %lld\n", calldata_int(cd, "code"));
-	SetEvent(g_stopped);
+	os_event_signal(g_stopped);
 }
 
 static obs_module_t *load_module(const std::string &bin, const std::string &data)
@@ -75,6 +80,7 @@ int main(int argc, char **argv)
 	const std::string encoder_id = argc > 9 && argv[9][0] ? argv[9] : "obs_x264";
 	const std::string media_file = argc > 10 ? argv[10] : "";
 
+#ifdef _WIN32
 	// libobs restricts DLL lookup to the application directory, which for
 	// this test is not the OBS directory; add it explicitly.
 	std::string bin_dir = obs_dir + "/bin/64bit";
@@ -90,8 +96,11 @@ int main(int argc, char **argv)
 	path.resize(GetEnvironmentVariableW(L"PATH", &path[0], (DWORD)path.size()));
 	SetEnvironmentVariableW(L"PATH", (std::wstring(wbin) + L";" + path).c_str());
 	const std::string graphics_module = obs_dir + "/bin/64bit/libobs-d3d11.dll";
+#else
+	const std::string graphics_module = obs_dir + "/Contents/Frameworks/libobs-opengl.dylib";
+#endif
 
-	g_stopped = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	os_event_init(&g_stopped, OS_EVENT_TYPE_MANUAL);
 	base_set_log_handler(log_handler, nullptr);
 
 	const std::string config_dir = work_dir + "/obs-config";
@@ -127,9 +136,12 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	for (const char *name : {"obs-ffmpeg", "obs-x264", "obs-outputs", "obs-nvenc"}) {
+	for (const char *name : {"obs-ffmpeg", "obs-x264", "obs-outputs", "obs-nvenc", "mac-videotoolbox"}) {
 		if (std::string(name) == "obs-nvenc" && encoder_id.find("nvenc") == std::string::npos)
 			continue;
+		if (std::string(name) == "mac-videotoolbox" && encoder_id.find("videotoolbox") == std::string::npos)
+			continue;
+#ifdef _WIN32
 		// OBS 33 keeps each built-in plugin in core/<name>; earlier releases
 		// have the DLLs in obs-plugins/64bit and the data under data/.
 		std::string bin = obs_dir + "/core/" + name + "/" + name + ".dll";
@@ -140,6 +152,11 @@ int main(int argc, char **argv)
 		}
 		if (!load_module(bin, data))
 			return 1;
+#else
+		const std::string dir = obs_dir + "/Contents/PlugIns/" + name + ".plugin/Contents";
+		if (!load_module(dir + "/MacOS/" + name, dir + "/Resources"))
+			return 1;
+#endif
 	}
 	obs_module_t *plugin = load_module(plugin_dll, plugin_data);
 	if (!plugin)
@@ -188,6 +205,9 @@ int main(int argc, char **argv)
 		obs_data_set_int(vs, "crf", 30);
 		obs_data_set_int(vs, "keyint_sec", 1);
 		obs_data_set_string(vs, "preset", "veryfast"); // keeps B-frames, so packets are reordered
+	} else if (encoder_id.find("videotoolbox") != std::string::npos) {
+		obs_data_set_int(vs, "keyint_sec", 1);
+		obs_data_set_bool(vs, "bframes", true); // so packets are reordered here too
 	} else {
 		obs_data_set_string(vs, "rate_control", "CQP");
 		obs_data_set_int(vs, "cqp", 23);
@@ -225,7 +245,7 @@ int main(int argc, char **argv)
 	signal_handler_connect(obs_output_get_signal_handler(output), "stop", on_stop, nullptr);
 
 	typedef bool (*arm_fn)(obs_output_t *, const char *, int);
-	arm_fn arm = (arm_fn)GetProcAddress((HMODULE)obs_get_module_lib(plugin), "gamecap_test_arm");
+	arm_fn arm = (arm_fn)os_dlsym(obs_get_module_lib(plugin), "gamecap_test_arm");
 	if (!arm || !arm(output, (work_dir + "/data").c_str(), segment_seconds)) {
 		printf("[harness] gamecap_test_arm failed\n");
 		return 1;
@@ -234,7 +254,7 @@ int main(int argc, char **argv)
 	// The plugin makes OBS record into the session folder; do what the
 	// frontend does after that redirection.
 	typedef size_t (*dir_fn)(char *, size_t);
-	dir_fn session_dir_fn = (dir_fn)GetProcAddress((HMODULE)obs_get_module_lib(plugin), "gamecap_test_session_dir");
+	dir_fn session_dir_fn = (dir_fn)os_dlsym(obs_get_module_lib(plugin), "gamecap_test_session_dir");
 	char session_dir[1024] = {0};
 	if (!session_dir_fn || !session_dir_fn(session_dir, sizeof(session_dir))) {
 		printf("[harness] no session directory\n");
@@ -251,10 +271,10 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	printf("[harness] recording for %d s\n", record_seconds);
-	Sleep((DWORD)record_seconds * 1000);
+	os_sleep_ms((uint32_t)record_seconds * 1000);
 
 	obs_output_stop(output);
-	if (WaitForSingleObject(g_stopped, 20000) != WAIT_OBJECT_0)
+	if (os_event_timedwait(g_stopped, 20000) != 0)
 		printf("[harness] timed out waiting for the output to stop\n");
 
 	if (media) {

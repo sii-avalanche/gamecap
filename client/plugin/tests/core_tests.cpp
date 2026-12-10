@@ -6,12 +6,14 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "../src/core/format.h"
 #include "../src/core/input_state.h"
+#include "../src/core/mac_keymap.h"
 #include "../src/core/session_writer.h"
 #include "../src/core/util.h"
 
@@ -362,6 +364,34 @@ static void test_late_event()
 	CHECK_EQ(json_int(j1, "late_events"), 1);
 }
 
+static void test_events_after_the_last_frame()
+{
+	printf("test_events_after_the_last_frame\n");
+	const std::string dir = temp_dir("after-end");
+	SessionWriter w(config(dir));
+	CHECK(w.start());
+	w.push_video_start("/v/0.mkv", 1, 60);
+	for (int n = 0; n < 30; n++)
+		w.push_frame(n, frame_time(n), n == 0, true);
+	w.push_event(ev(frame_time(29) + 5, EV_MOUSE_MOVE, 0, 1, 1)); // during the last frame
+	w.push_event(ev(frame_time(30), EV_MOUSE_MOVE, 0, 2, 2));     // the recording is over
+	w.push_event(ev(frame_time(40), EV_LAG, 0, 3, 0));
+	w.finish(0);
+
+	const std::string j0 = read_text(path_join(dir, "seg_00000.json"));
+	const long long end = json_int(j0, "end_cts_ns");
+	CHECK_EQ(end, frame_time(30));
+	const std::vector<Event> events = read_records<Event>(path_join(dir, "seg_00000.events"), kEventsMagic);
+	CHECK_EQ(json_int(j0, "event_count"), events.size());
+	int moves = 0;
+	for (const Event &e : events) {
+		CHECK((e.flags & EVF_SNAPSHOT) || (long long)e.t_ns < end);
+		if (e.type == EV_MOUSE_MOVE)
+			moves++;
+	}
+	CHECK_EQ(moves, 1);
+}
+
 static void test_empty_session()
 {
 	printf("test_empty_session\n");
@@ -415,14 +445,42 @@ static void test_json_writer()
 	CHECK(j.str() == "{\"path\":\"C:\\\\a \\\"b\\\"\\n\",\"n\":-5,\"ok\":true,\"list\":[1,2],\"obj\":{\"x\":1.5}}");
 }
 
+static void test_mac_keymap()
+{
+	printf("test_mac_keymap\n");
+	// W, left and right shift, right control, an arrow key.
+	PcKey k = mac_key_to_pc(0x0D);
+	CHECK(k.scan == 0x11 && !k.e0 && k.vk == 'W');
+	k = mac_key_to_pc(0x38);
+	CHECK(k.scan == 0x2A && !k.e0 && k.vk == 0x10);
+	k = mac_key_to_pc(0x3C);
+	CHECK(k.scan == 0x36 && !k.e0 && k.vk == 0x10);
+	k = mac_key_to_pc(0x3E);
+	CHECK(k.scan == 0x1D && k.e0 && k.vk == 0x11);
+	k = mac_key_to_pc(0x7E);
+	CHECK(k.scan == 0x48 && k.e0 && k.vk == 0x26);
+	// Fn has no PC counterpart and must not collide with a real key.
+	k = mac_key_to_pc(0x3F);
+	CHECK(k.scan == 0x13F && !k.e0 && k.vk == 0);
+
+	// Every key code maps to its own key identity (scan code + prefix).
+	std::set<uint32_t> seen;
+	for (uint16_t code = 0; code < 0x80; code++) {
+		k = mac_key_to_pc(code);
+		CHECK(seen.insert((uint32_t)k.scan | (k.e0 ? 0x10000u : 0u)).second);
+	}
+}
+
 int main()
 {
+	test_mac_keymap();
 	test_json_writer();
 	test_input_state();
 	test_segments();
 	test_reordered_split();
 	test_untimed_frames();
 	test_late_event();
+	test_events_after_the_last_frame();
 	test_empty_session();
 	test_threaded();
 	printf("%d checks, %d failures\n", g_checks, g_failures);
