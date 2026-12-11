@@ -1,3 +1,3 @@
 #pragma once
 
-#define GAMECAP_VERSION "0.3.0"
+#define GAMECAP_VERSION "0.4.0"
